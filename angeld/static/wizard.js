@@ -453,6 +453,14 @@
           <p class="text-sm font-semibold ${isJoin ? "text-cyan-200" : "text-emerald-300"}">${isJoin ? "Gotowe do dołączenia do istniejącego Skarbca." : "Gotowe do uruchomienia OmniDrive."}</p>
           <p class="mt-2 text-sm text-slate-300">${escape(isJoin ? "OmniDrive odtworzy zaszyfrowane metadane od wybranego dostawcy, przeprowadzi grafting współdzielonej tożsamości Skarbca i przemontuje O: do odtworzonego widoku sync-root." : "Zakończenie tego kroku płynnie ukryje kreator i pozostawi dashboard uruchomiony w wybranym trybie onboardingu.")}</p>
         </div>
+        ${isJoin ? `
+        <div class="rounded-2xl px-5 py-4" style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);">
+          <p class="text-sm font-semibold text-amber-300">Lokalne metadane tego urządzenia zostaną zastąpione</p>
+          <p class="mt-2 text-sm text-slate-300">Lista plików, wersji i kluczy zapisana dotąd na tym urządzeniu zostanie skasowana i zastąpiona metadanymi istniejącego Skarbca. Pliki, które istnieją wyłącznie lokalnie na tym urządzeniu, przestaną być widoczne w OmniDrive.</p>
+          <label class="mt-3 flex items-center gap-2 text-sm text-white">
+            <input id="wizardJoinConsent" type="checkbox" class="h-4 w-4 rounded border-slate-700 bg-slate-900" ${st.joinConsent ? "checked" : ""} />Rozumiem i chcę dołączyć do istniejącego Skarbca
+          </label>
+        </div>` : ""}
       </div>`;
   }
 
@@ -476,6 +484,7 @@
     document.getElementById("onboardingWizardDraftButton")?.addEventListener("click", () => { applyDrafts(); render(); });
     document.querySelectorAll("[data-mode]").forEach((button) => button.addEventListener("click", () => { st.mode = button.dataset.mode; saveSession(); render(); }));
     document.getElementById("wizardDeviceNameInput")?.addEventListener("input", (e) => { st.identity.device_name = e.target.value; saveSession(); });
+    document.getElementById("wizardJoinConsent")?.addEventListener("change", (e) => { st.joinConsent = e.target.checked; });
     document.querySelectorAll("[data-provider]").forEach((button) => button.addEventListener("click", () => { st.selectedProvider = button.dataset.provider; saveSession(); render(); }));
     bindInput("wizardProviderEndpoint", (v) => { st.providers[st.selectedProvider].endpoint = v; saveSession(); });
     bindInput("wizardProviderBucket", (v) => { st.providers[st.selectedProvider].bucket = v; saveSession(); });
@@ -576,6 +585,7 @@
         st.security.passphraseProvided = Boolean(st.security.passphrase);
         st.step = 5;
       } else {
+        if (st.mode === "join" && !st.joinConsent) throw new Error("Potwierdź, że lokalne metadane tego urządzenia mogą zostać zastąpione.");
         st.busy = true; render();
         if (st.mode === "join") {
           if (!st.security.passphrase) throw new Error("Podaj hasło główne przed dołączeniem do istniejącego Skarbca.");

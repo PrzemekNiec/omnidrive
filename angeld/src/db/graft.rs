@@ -386,6 +386,14 @@ pub async fn graft_restored_metadata_snapshot(
     drop(restored_pool);
     tokio::task::yield_now().await;
 
+    if r_vault_config.is_none() && remote_vault.encrypted_vault_key.is_some() {
+        return Err(sqlx::Error::Protocol(
+            "restored snapshot carries an envelope key but no vault_config — \
+             this device could not derive the key that unwraps it"
+                .into(),
+        ));
+    }
+
     // ── Phase 2: write into the main DB inside a single transaction ──
     let mut conn = pool.acquire().await?;
     sqlx::query("PRAGMA busy_timeout = 10000")
@@ -1408,6 +1416,41 @@ mod tests {
             invites, 0,
             "zaproszenia sprzed dolaczenia wskazuja na skasowanego uzytkownika"
         );
+
+        let _ = fs::remove_dir_all(&dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn graft_rejects_a_snapshot_with_an_envelope_key_but_no_vault_config()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::fs;
+        let dir = temp_test_dir("no-config");
+        fs::create_dir_all(&dir).await?;
+
+        let (source_pool, _first_snapshot, _evk, _safety, _inode, _dek, _vid) =
+            build_source_vault(&dir).await?;
+        sqlx::query("DELETE FROM vault_config")
+            .execute(&source_pool)
+            .await?;
+        let snapshot_path = dir.join("no-config-snapshot.db");
+        crate::disaster_recovery::create_metadata_snapshot(&source_pool, &snapshot_path).await?;
+
+        let target_url = format!(
+            "sqlite://{}",
+            dir.join("target.db").to_string_lossy().replace('\\', "/")
+        );
+        let target_pool = init_db(&target_url).await?;
+
+        assert!(
+            graft_restored_metadata_snapshot(&target_pool, &snapshot_path)
+                .await
+                .is_err()
+        );
+        let inodes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inodes")
+            .fetch_one(&target_pool)
+            .await?;
+        assert_eq!(inodes, 0, "odrzucona migawka nie moze niczego zapisac");
 
         let _ = fs::remove_dir_all(&dir).await;
         Ok(())
