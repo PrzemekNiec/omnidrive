@@ -12,10 +12,12 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 static LOG_GUARDS: OnceLock<Vec<WorkerGuard>> = OnceLock::new();
 const LOG_BASENAME: &str = "angeld.log";
+const LOG_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 pub fn init_logging() -> io::Result<PathBuf> {
     let log_dir = default_log_dir();
     fs::create_dir_all(&log_dir)?;
+    rotate_oversized_log(&log_dir, LOG_MAX_BYTES)?;
     prune_old_logs(&log_dir, Duration::from_secs(60 * 60 * 24 * 7))?;
 
     let env_filter = EnvFilter::try_from_default_env()
@@ -115,6 +117,21 @@ fn open_log_file(log_dir: &Path) -> io::Result<std::fs::File> {
     }
 }
 
+fn rotate_oversized_log(log_dir: &Path, max_bytes: u64) -> io::Result<()> {
+    let log_path = log_dir.join(LOG_BASENAME);
+    let Ok(metadata) = fs::metadata(&log_path) else {
+        return Ok(());
+    };
+    if metadata.len() <= max_bytes {
+        return Ok(());
+    }
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    fs::rename(&log_path, log_dir.join(format!("{LOG_BASENAME}.{stamp}")))
+}
+
 fn prune_old_logs(log_dir: &Path, max_age: Duration) -> io::Result<()> {
     let now = SystemTime::now();
     for entry in fs::read_dir(log_dir)? {
@@ -142,4 +159,34 @@ fn prune_old_logs(log_dir: &Path, max_age: Duration) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_log_is_moved_aside_and_small_one_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "omnidrive-log-rotate-{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join(LOG_BASENAME);
+
+        fs::write(&log_path, vec![b'x'; 100]).unwrap();
+        rotate_oversized_log(&dir, 1_000).unwrap();
+        assert!(log_path.exists(), "a small log stays in place");
+
+        fs::write(&log_path, vec![b'x'; 2_000]).unwrap();
+        rotate_oversized_log(&dir, 1_000).unwrap();
+        assert!(!log_path.exists(), "an oversized log is moved aside");
+        let rotated = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(rotated, 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

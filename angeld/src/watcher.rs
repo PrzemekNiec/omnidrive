@@ -160,22 +160,26 @@ impl FileWatcher {
         // DRY_RUN / pre-onboarding gate: stay alive in tokio::select! but skip all file
         // processing. On a fresh machine (Dell smoke test), the watcher must not touch files
         // while onboarding is still in progress — CLAUDE.md Świętej Zasady Integralności.
-        let dry_run = AppConfig::from_env().dry_run_active;
-        let onboarding_complete =
-            db::get_system_config_value(&self.pool, SYSTEM_CONFIG_ONBOARDING_STATE)
-                .await
-                .unwrap_or(None)
-                .is_some_and(|v| OnboardingState::from_str(&v) == OnboardingState::Completed);
-
-        if dry_run || !onboarding_complete {
-            info!(
-                "[WATCHER] passive mode (dry_run={dry_run}, onboarding_complete={onboarding_complete}) \
-                 — file processing disabled; restart daemon after onboarding completes"
-            );
+        if AppConfig::from_env().dry_run_active {
+            info!("[WATCHER] passive mode (dry_run) — file processing disabled");
             diagnostics::set_worker_status(WorkerKind::Watcher, WorkerStatus::Idle);
             loop {
                 tokio::time::sleep(StdDuration::from_secs(3600)).await;
             }
+        }
+
+        let mut waiting_announced = false;
+        while !db::get_system_config_value(&self.pool, SYSTEM_CONFIG_ONBOARDING_STATE)
+            .await
+            .unwrap_or(None)
+            .is_some_and(|v| OnboardingState::from_str(&v) == OnboardingState::Completed)
+        {
+            if !waiting_announced {
+                info!("[WATCHER] waiting for onboarding to complete before touching any file");
+                diagnostics::set_worker_status(WorkerKind::Watcher, WorkerStatus::Idle);
+                waiting_announced = true;
+            }
+            tokio::time::sleep(StdDuration::from_secs(5)).await;
         }
 
         let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<Event>>();
@@ -389,7 +393,19 @@ impl FileWatcher {
         let inode_id =
             ensure_inode_path_from_db_path(&self.pool, &policy_path, size, mtime).await?;
         let current_revision = db::get_current_file_revision(&self.pool, inode_id).await?;
-        let previous_state = processed_files.get(&file_path).cloned();
+        let previous_state = processed_files.get(&file_path).cloned().or_else(|| {
+            current_revision
+                .as_ref()
+                .filter(|revision| {
+                    revision.size == size && mtime.is_some_and(|m| revision.created_at >= m)
+                })
+                .map(|revision| TrackedFileState {
+                    size: metadata.len(),
+                    mtime,
+                    base_revision_id: Some(revision.revision_id),
+                    content_hash: None,
+                })
+        });
 
         // Fast path: identical size + mtime + base_revision_id → no FS change since last pack.
         let metadata_unchanged = previous_state.as_ref().is_some_and(|prev| {
@@ -651,4 +667,81 @@ fn path_to_policy_key(path: &Path) -> Result<String, WatcherError> {
     }
 
     Ok(segments.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn restart_does_not_repack_files_that_did_not_change() {
+        let root = env::temp_dir().join(format!(
+            "omnidrive-watcher-restart-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let watch_root = root.join("watch");
+        let spool_dir = root.join("spool");
+        fs::create_dir_all(&watch_root).await.unwrap();
+        fs::create_dir_all(&spool_dir).await.unwrap();
+        let file = watch_root.join("notes.txt");
+        fs::write(&file, b"first version").await.unwrap();
+
+        let pool = db::init_db("sqlite::memory:").await.unwrap();
+        let keys = VaultKeyStore::new();
+        keys.unlock(&pool, "1234").await.unwrap();
+        db::set_sync_policy_type_for_path(
+            &pool,
+            &path_to_policy_key(&watch_root).unwrap(),
+            "LOCAL",
+        )
+        .await
+        .unwrap();
+        let watcher = FileWatcher {
+            pool: pool.clone(),
+            watch_roots: vec![watch_root.clone()],
+            spool_dir: spool_dir.clone(),
+            packer: Packer::new(pool.clone(), keys, PackerConfig::new(&spool_dir)).unwrap(),
+            debounce_window: StdDuration::from_millis(10),
+            rescan_interval: StdDuration::from_secs(30),
+        };
+        let revisions = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM file_revisions")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        watcher
+            .process_file(file.clone(), &mut HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(revisions().await, 1);
+
+        watcher
+            .process_file(file.clone(), &mut HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            revisions().await,
+            1,
+            "a restart must not create a new revision"
+        );
+
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+        fs::write(&file, b"second version!").await.unwrap();
+        watcher
+            .process_file(file.clone(), &mut HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            revisions().await,
+            2,
+            "a real change after restart is still packed"
+        );
+
+        let _ = fs::remove_dir_all(&root).await;
+    }
 }
