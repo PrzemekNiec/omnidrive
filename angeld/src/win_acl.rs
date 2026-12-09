@@ -94,7 +94,7 @@ fn secure_directory_inner(path: &Path) -> Result<(), AclError> {
 #[cfg_attr(debug_assertions, allow(dead_code))]
 fn apply_sync_root_acl_windows(path: &Path) -> Result<(), AclError> {
     let sddl = build_sync_root_sddl()?;
-    match apply_sddl_to_directory(path, &sddl, false) {
+    match apply_sddl_to_directory(path, &sddl, true) {
         Ok(()) => Ok(()),
         Err(primary_err) => {
             debug!(
@@ -125,7 +125,7 @@ fn build_runtime_directory_sddl() -> Result<String, AclError> {
 fn build_sync_root_sddl() -> Result<String, AclError> {
     let current_user_sid = current_user_sid_string()?;
     Ok(format!(
-        "D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{current_user_sid})(A;OICI;GRGWGX;;;AU)"
+        "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{current_user_sid})"
     ))
 }
 
@@ -271,12 +271,13 @@ fn apply_sync_root_acl_with_icacls(path: &Path) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let output = std::process::Command::new("icacls")
         .arg(&path_str)
-        .arg("/inheritance:e")
+        .arg("/inheritance:r")
         .arg("/grant:r")
         .arg("*S-1-5-18:(OI)(CI)F")
         .arg("*S-1-5-32-544:(OI)(CI)F")
         .arg(format!("*{}:(OI)(CI)F", current_user_sid))
-        .arg("*S-1-5-11:(OI)(CI)RX")
+        .arg("/remove:g")
+        .arg("*S-1-5-11")
         .arg("/C")
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -384,6 +385,45 @@ mod tests {
             std::process::id(),
             n
         ))
+    }
+
+    #[test]
+    fn sync_root_dacl_grants_nothing_to_other_accounts() {
+        let path = unique_test_file();
+        std::fs::create_dir_all(&path).expect("create sync root");
+        let seed_legacy_au_grant = || {
+            let output = std::process::Command::new("icacls")
+                .arg(&path)
+                .args(["/inheritance:e", "/grant", "*S-1-5-11:(OI)(CI)RX"])
+                .output()
+                .expect("seed legacy AU grant");
+            assert!(output.status.success());
+        };
+        seed_legacy_au_grant();
+
+        let user = current_user_sid_string().unwrap();
+        let only_owner_accounts = |sddl: &str| {
+            let trustees: Vec<&str> = sddl
+                .split('(')
+                .skip(1)
+                .map(|ace| ace.trim_end_matches(')').rsplit(';').next().unwrap())
+                .collect();
+            trustees.len() == 3
+                && ["SY", "BA", user.as_str()]
+                    .iter()
+                    .all(|sid| trustees.contains(sid))
+        };
+
+        apply_sync_root_acl_windows(&path).expect("apply sync root acl");
+        let sddl = dacl_sddl(&path).expect("dacl_sddl");
+        assert!(only_owner_accounts(&sddl), "sddl={sddl}");
+
+        seed_legacy_au_grant();
+        apply_sync_root_acl_with_icacls(&path).expect("icacls fallback");
+        let sddl = dacl_sddl(&path).expect("dacl_sddl");
+        assert!(only_owner_accounts(&sddl), "sddl={sddl}");
+
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]

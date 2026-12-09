@@ -20,7 +20,7 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
     PostMessageW, RegisterClassW, TranslateMessage, WM_QUIT, WM_WTSSESSION_CHANGE, WNDCLASSW,
-    WTS_SESSION_LOCK,
+    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
 };
 use windows::core::PCWSTR;
 
@@ -195,7 +195,7 @@ unsafe extern "system" fn window_proc_trampoline(
 ) -> LRESULT {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if msg == WM_WTSSESSION_CHANGE
-            && wparam.0 as u32 == WTS_SESSION_LOCK
+            && session_change_locks_vault(wparam.0 as u32)
             && let Some(ctx) = OBSERVER_CTX.get()
         {
             let pool = ctx.pool.clone();
@@ -212,6 +212,13 @@ unsafe extern "system" fn window_proc_trampoline(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+fn session_change_locks_vault(event: u32) -> bool {
+    matches!(
+        event,
+        WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT | WTS_SESSION_LOGOFF
+    )
+}
+
 impl Drop for ObserverHandle {
     fn drop(&mut self) {
         // SAFETY: `hwnd_raw` is the message-only window owned by the observer
@@ -226,6 +233,34 @@ impl Drop for ObserverHandle {
         }
         if let Some(j) = self.join.take() {
             let _ = j.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    };
+
+    #[test]
+    fn leaving_the_session_locks_the_vault_and_returning_does_not() {
+        for event in [
+            WTS_SESSION_LOCK,
+            WTS_CONSOLE_DISCONNECT,
+            WTS_REMOTE_DISCONNECT,
+            WTS_SESSION_LOGOFF,
+        ] {
+            assert!(session_change_locks_vault(event), "event {event}");
+        }
+        for event in [
+            WTS_SESSION_UNLOCK,
+            WTS_CONSOLE_CONNECT,
+            WTS_REMOTE_CONNECT,
+            WTS_SESSION_LOGON,
+        ] {
+            assert!(!session_change_locks_vault(event), "event {event}");
         }
     }
 }
