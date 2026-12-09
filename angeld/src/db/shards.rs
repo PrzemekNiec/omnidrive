@@ -327,6 +327,7 @@ pub async fn get_next_shards_for_scrub(
             last_verified_size,
             COALESCE(verification_failures, 0) AS verification_failures
         FROM pack_shards
+        WHERE status NOT IN ('PENDING', 'IN_PROGRESS')
         ORDER BY
             CASE WHEN last_verified_at IS NULL THEN 0 ELSE 1 END ASC,
             COALESCE(last_verified_at, 0) ASC,
@@ -432,4 +433,55 @@ pub async fn summarize_pack_shards(
     }
 
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scrubber_never_verifies_shards_that_were_not_uploaded_yet() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        create_pack(
+            &pool,
+            "pack-a",
+            b"chunk",
+            "",
+            StorageMode::Ec2_1,
+            1,
+            "rs_2_1",
+            0,
+            0,
+            0,
+            b"",
+            b"",
+            PackStatus::Uploading,
+        )
+        .await
+        .unwrap();
+        for (index, provider, status) in [
+            (0, "r2", "PENDING"),
+            (1, "b2", "IN_PROGRESS"),
+            (2, "scaleway", "COMPLETED"),
+        ] {
+            register_pack_shard(
+                &pool,
+                "pack-a",
+                index,
+                ShardRole::Data,
+                provider,
+                &format!("key-{index}"),
+                1,
+                "sum",
+                status,
+            )
+            .await
+            .unwrap();
+        }
+
+        let queue = get_next_shards_for_scrub(&pool, 10).await.unwrap();
+
+        let indexes: Vec<i64> = queue.iter().map(|shard| shard.shard_index).collect();
+        assert_eq!(indexes, vec![2]);
+    }
 }

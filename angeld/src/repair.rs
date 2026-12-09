@@ -509,11 +509,7 @@ impl RepairWorker {
             shard_size,
             &pack.nonce,
             &pack.gcm_tag,
-            if desired_mode == StorageMode::LocalOnly {
-                PackStatus::Healthy
-            } else {
-                PackStatus::Uploading
-            },
+            PackStatus::Uploading,
         )
         .await?;
 
@@ -539,7 +535,6 @@ impl RepairWorker {
         }
 
         if desired_mode == StorageMode::LocalOnly {
-            db::update_pack_status(&self.pool, &new_pack_id, PackStatus::Healthy).await?;
             info!(
                 "repair reconcile SWAP start: old_pack={} new_pack={} current_mode={} desired_mode={}",
                 pack.pack_id,
@@ -549,6 +544,7 @@ impl RepairWorker {
             );
             db::link_chunk_to_pack(&self.pool, &pack.chunk_id, &new_pack_id, 0, manifest_size)
                 .await?;
+            db::update_pack_status(&self.pool, &new_pack_id, PackStatus::Healthy).await?;
             info!(
                 "repair reconcile SWAP complete: old_pack={} new_pack={} current_mode={} desired_mode={}",
                 pack.pack_id,
@@ -625,8 +621,9 @@ impl RepairWorker {
 
         let summary = db::summarize_pack_shards(&self.pool, &new_pack_id).await?;
         let status = db::resolve_pack_status_for_mode(desired_mode, summary);
-        db::update_pack_status(&self.pool, &new_pack_id, status).await?;
-        if status == PackStatus::Healthy {
+        if status != PackStatus::Healthy {
+            db::update_pack_status(&self.pool, &new_pack_id, status).await?;
+        } else {
             info!(
                 "repair reconcile SWAP start: old_pack={} new_pack={} current_mode={} desired_mode={}",
                 pack.pack_id,
@@ -636,6 +633,7 @@ impl RepairWorker {
             );
             db::link_chunk_to_pack(&self.pool, &pack.chunk_id, &new_pack_id, 0, manifest_size)
                 .await?;
+            db::update_pack_status(&self.pool, &new_pack_id, status).await?;
             info!(
                 "repair reconcile SWAP complete: old_pack={} new_pack={} current_mode={} desired_mode={}",
                 pack.pack_id,
@@ -1020,7 +1018,14 @@ mod tests {
     use tokio::fs;
 
     async fn prepared_shard_bytes() -> (String, Vec<u8>, std::path::PathBuf) {
-        let spool = std::env::temp_dir().join(format!("od-repair-test-{}", std::process::id()));
+        let spool = std::env::temp_dir().join(format!(
+            "od-repair-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let _ = fs::remove_dir_all(&spool).await;
         fs::create_dir_all(&spool).await.unwrap();
         let ciphertext = vec![0x5Au8; 8192];
