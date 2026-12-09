@@ -303,17 +303,15 @@ async function init() {
         'expired': 'Ten link udostepniania wygasl.',
         'download_limit_reached': 'Ten link udostepniania osiagnal limit pobran.',
       };
-      showError(reasons[data.reason] || 'Ten link udostepniania jest juz nieaktywny.');
+      const reason = String(data.message || '').split(': ').pop();
+      showError(reasons[reason] || 'Ten link udostepniania jest juz nieaktywny.');
       return;
     }
     if (resp.status === 401) {
-      const data = await resp.json();
-      if (data.requires_password) {
-        document.getElementById('loading').style.display = 'none';
-        document.getElementById('passwordView').style.display = 'block';
-        document.getElementById('passwordInput').focus();
-        return;
-      }
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('passwordView').style.display = 'block';
+      document.getElementById('passwordInput').focus();
+      return;
     }
     if (!resp.ok) {
       showError('Blad podczas pobierania informacji o pliku.');
