@@ -774,12 +774,31 @@ async fn post_revoke_device(
             message: "device is already revoked".to_string(),
         });
     }
+    if state.vault_keys.require_envelope_key().await.is_err() {
+        return Err(ApiError::Conflict {
+            message: "unlock the vault first — revoking a device rotates the vault key".to_string(),
+        });
+    }
 
     db::revoke_device(&state.pool, &target_device_id)
         .await
         .map_err(|e| ApiError::Internal {
             message: e.to_string(),
         })?;
+
+    let rotation = match state.vault_keys.rotate_for_revocation(&state.pool).await {
+        Ok(r) => r,
+        Err(e) => {
+            db::restore_revoked_device(&state.pool, &target_device)
+                .await
+                .map_err(|e| ApiError::Internal {
+                    message: e.to_string(),
+                })?;
+            return Err(ApiError::Internal {
+                message: format!("vault key rotation failed, revocation rolled back: {e}"),
+            });
+        }
+    };
 
     let _ = db::insert_audit_log(
         &state.pool,
@@ -801,24 +820,16 @@ async fn post_revoke_device(
         .map(|d| d.len())
         .unwrap_or(0);
 
-    let rotation = match state.vault_keys.rotate_for_revocation(&state.pool).await {
-        Ok(r) => Some(r),
-        Err(e) => {
-            warn!("VK rotation after revocation failed: {e}");
-            None
-        }
-    };
-
     Ok(Json(serde_json::json!({
         "status": "revoked",
         "device_id": target_device_id,
         "user_id": target_device.user_id,
         "remaining_active_devices": remaining,
-        "vk_rotation": rotation.as_ref().map(|r| serde_json::json!({
-            "new_generation": r.new_generation,
-            "devices_rewrapped": r.devices_rewrapped,
-            "deks_enqueued": r.deks_enqueued,
-        })),
+        "vk_rotation": {
+            "new_generation": rotation.new_generation,
+            "devices_rewrapped": rotation.devices_rewrapped,
+            "deks_enqueued": rotation.deks_enqueued,
+        },
     })))
 }
 
@@ -860,20 +871,43 @@ async fn post_remove_member(
         }
     }
 
+    if state.vault_keys.require_envelope_key().await.is_err() {
+        return Err(ApiError::Conflict {
+            message: "unlock the vault first — removing a member rotates the vault key".to_string(),
+        });
+    }
+
     let devices = db::list_devices_for_user(&state.pool, &target_user_id)
         .await
         .map_err(|e| ApiError::Internal {
             message: e.to_string(),
         })?;
 
-    let mut devices_revoked = 0u64;
+    let mut revoked = Vec::new();
     for dev in &devices {
         if dev.revoked_at.is_none()
             && let Ok(true) = db::revoke_device(&state.pool, &dev.device_id).await
         {
-            devices_revoked += 1;
+            revoked.push(dev);
         }
     }
+    let devices_revoked = revoked.len() as u64;
+
+    let rotation = match state.vault_keys.rotate_for_revocation(&state.pool).await {
+        Ok(r) => r,
+        Err(e) => {
+            for dev in revoked {
+                db::restore_revoked_device(&state.pool, dev)
+                    .await
+                    .map_err(|e| ApiError::Internal {
+                        message: e.to_string(),
+                    })?;
+            }
+            return Err(ApiError::Internal {
+                message: format!("vault key rotation failed, member removal rolled back: {e}"),
+            });
+        }
+    };
 
     db::remove_vault_member(&state.pool, &target_user_id, &vault_id)
         .await
@@ -893,23 +927,15 @@ async fn post_remove_member(
     )
     .await;
 
-    let rotation = match state.vault_keys.rotate_for_revocation(&state.pool).await {
-        Ok(r) => Some(r),
-        Err(e) => {
-            warn!("VK rotation after member removal failed: {e}");
-            None
-        }
-    };
-
     Ok(Json(serde_json::json!({
         "status": "removed",
         "user_id": target_user_id,
         "devices_revoked": devices_revoked,
-        "vk_rotation": rotation.as_ref().map(|r| serde_json::json!({
-            "new_generation": r.new_generation,
-            "devices_rewrapped": r.devices_rewrapped,
-            "deks_enqueued": r.deks_enqueued,
-        })),
+        "vk_rotation": {
+            "new_generation": rotation.new_generation,
+            "devices_rewrapped": rotation.devices_rewrapped,
+            "deks_enqueued": rotation.deks_enqueued,
+        },
     })))
 }
 

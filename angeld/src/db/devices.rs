@@ -160,6 +160,23 @@ pub async fn revoke_device(pool: &SqlitePool, device_id: &str) -> Result<bool, s
     Ok(result.rows_affected() > 0)
 }
 
+pub async fn restore_revoked_device(
+    pool: &SqlitePool,
+    device: &DeviceRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE devices SET revoked_at = NULL, wrapped_vault_key = ?, \
+         wrapped_vault_key_kyber = ?, vault_key_generation = ? WHERE device_id = ?",
+    )
+    .bind(&device.wrapped_vault_key)
+    .bind(&device.wrapped_vault_key_kyber)
+    .bind(device.vault_key_generation)
+    .bind(&device.device_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn set_device_public_key(
     pool: &SqlitePool,
     device_id: &str,
