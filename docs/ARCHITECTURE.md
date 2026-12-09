@@ -19,8 +19,8 @@ przy pierwszym przejściu zostały pominięte. Przegląd zamknął się na **147
 **43 × 🔴**, **100 × ⚠️**, **4 × ✅** (naprawione w trakcie: Z4-01, Z6-04, Z6-05, Z6-06).
 Sześć sesji, 121 plików `.rs`, ~48 000 linii kodu plus ~7600 linii statyków.
 
-**Stan rejestru po Fazie 6a (2026-12-09): 154 pozycje** — **26 × 🔴**,
-**80 × ⚠️**, **48 × ✅** (Faza 6a: Z8-02 w WP6.2 `f2ca5c5`, Z7-04 i Z7-14 w WP6.5 `ea0afb6`; Faza 2: Z8-03, Z8-04, Z11-15 naprawione w WP2.1 `05135e1`, Z8-10 i Z8-12 w WP2.2 `8cea13f`, Z9-22 w WP2.3 `64b09db`, **Z10-22** dołożone i naprawione przy sondzie D2; Z7-01, Z10-06 i Z10-09 naprawione w WP1.2 `c8cb7d2`, **Z10-21** dołożone przy pisaniu jego briefu; Z10-18 naprawione w WP1.5 `dd50a35`; Z10-01 i Z10-04 naprawione w WP1.1 `a5aabc6`; Z9-24 naprawione w WP1.4 `93fdea1`; Z8-01 naprawione w WP6.1 `5d59278`; **Z10-20** dołożone przy
+**Stan rejestru po Fazie 3 (2026-12-09): 154 pozycje** — **16 × 🔴**,
+**76 × ⚠️**, **62 × ✅** (Faza 3: WP3.1-3.8 `9ea51e0`..`f033994`; Faza 6a: Z8-02 w WP6.2 `f2ca5c5`, Z7-04 i Z7-14 w WP6.5 `ea0afb6`; Faza 2: Z8-03, Z8-04, Z11-15 naprawione w WP2.1 `05135e1`, Z8-10 i Z8-12 w WP2.2 `8cea13f`, Z9-22 w WP2.3 `64b09db`, **Z10-22** dołożone i naprawione przy sondzie D2; Z7-01, Z10-06 i Z10-09 naprawione w WP1.2 `c8cb7d2`, **Z10-21** dołożone przy pisaniu jego briefu; Z10-18 naprawione w WP1.5 `dd50a35`; Z10-01 i Z10-04 naprawione w WP1.1 `a5aabc6`; Z9-24 naprawione w WP1.4 `93fdea1`; Z8-01 naprawione w WP6.1 `5d59278`; **Z10-20** dołożone przy
 weryfikacji kontrolera tego samego pakietu i naprawione `3c8d61d`). Doszły trzy pozycje (**Z10-16**, **Z10-17** i **Z10-18** — wykryte przy weryfikacji Fazy 0
 i przy pierwszym zielonym przejściu hooka pre-push), z czego Z10-16, Z10-17, Z10-18 i Z10-15 są już naprawione,
 naprawionych jest 22 nowych (WP1.3 zamknęło Z11-03 i Z9-15), a siedem zmieniło wagę po przyjęciu kryterium skutku.
@@ -220,15 +220,15 @@ i **Z11-05**.
 | Z1-04 | ⚠️ | `panic!` przy niespójności vaulta w procesie GUI-subsystem — niewidoczny | czytanie |
 | Z1-05 | ⚠️ | Komentarze z numerami zadań łamią CLAUDE.md §3 | czytanie |
 | Z1-06 | ⚠️ | Kod diagnostyczny w binarce produkcyjnej, poza `cloud_guard` | czytanie |
-| Z2-01 | 🔴 | Soft-delete blokuje odtworzenie pliku w **podkatalogu** | sonda SQLite |
+| Z2-01 | ✅ | Soft-delete blokuje odtworzenie pliku w **podkatalogu** — **NAPRAWIONE** `298d07c`: `upsert_inode` wskrzesza skasowany inode zamiast INSERT-u | sonda SQLite |
 | Z2-02 | ⚠️ | `/api/stats/overview` zawsze 0 plików (`kind = 'file'` małymi) | sonda SQLite |
-| Z2-03 | 🔴 | `backfill_uuid_user_ids` może oddać do puli połączenie z `FK = OFF` | czytanie |
+| Z2-03 | ✅ | `backfill_uuid_user_ids` może oddać do puli połączenie z `FK = OFF` — **NAPRAWIONE** `9ea51e0`: backfill w transakcji z `defer_foreign_keys` | czytanie |
 | Z2-04 | ✅ | `cleanup_expired_sessions` nigdy nie wołane (**korekta §9b.9:** `delete_expired_oauth_states` **jest** wołane w `oauth.rs:39`) — **NAPRAWIONE** `54dee43`. | grep |
-| Z2-05 | ⚠️ | Projekcja po pojedynczym inode ignoruje soft-delete | czytanie |
-| Z2-06 | ⚠️ | Brak FK na `shared_links` i `user_sessions` | czytanie schematu |
+| Z2-05 | ✅ | Projekcja po pojedynczym inode ignoruje soft-delete — **NAPRAWIONE** `298d07c`: filtr `deleted_at IS NULL` w projekcji jednego inode'a | czytanie |
+| Z2-06 | ✅ | Brak FK na `shared_links` i `user_sessions` — **NAPRAWIONE** `f033994`: triggery AFTER DELETE zamiast FK (model addytywny) | czytanie schematu |
 | Z2-07 | ⚠️ | `PERMANENTLY_FAILED` niepoliczony w `summarize_pack_shards` | czytanie |
-| Z3-01 | 🔴 | Zmiana hasła nietransakcyjna — awaria = trwała utrata DEK-ów | czytanie |
-| Z3-02 | 🔴 | Uszkodzony `encrypted_vault_key` cicho nadpisywany zamiast błędu | czytanie |
+| Z3-01 | ✅ | Zmiana hasła nietransakcyjna — awaria = trwała utrata DEK-ów — **NAPRAWIONE** `9ea51e0`: rotacja hasła w jednej transakcji; test z triggerem przerywającym w połowie | czytanie |
+| Z3-02 | ✅ | Uszkodzony `encrypted_vault_key` cicho nadpisywany zamiast błędu — **NAPRAWIONE** `9ea51e0`: EVK o złej długości → błąd unlocku zamiast cichej podmiany | czytanie |
 | Z3-03 | ⚠️ | `Box::leak` na ścieżce błędu | czytanie |
 | Z3-04 | ⚠️ | `payloads.rs` w całości nieużywany, `layout.rs` w 4/5 (relikt VFS) | grep |
 | Z3-05 | ⚠️ | Trzy klucze root wyprowadzane i nigdy nieużywane | grep |
@@ -238,7 +238,7 @@ i **Z11-05**.
 | Z4-03 | ⚠️ | Providerzy zaszyci pozycyjnie; `EC_2_1` wymaga dokładnie tych trzech | czytanie |
 | Z4-04 | ⚠️ | Każdy restart przepakowuje cały watch root (stąd 1429 rewizji) | czytanie + baza |
 | Z4-05 | ⚠️ | Watcher bierny do restartu po zakończeniu onboardingu | czytanie |
-| Z4-06 | 🔴 | Ingest ocenia packi regułami `EC_2_1` — `STANDARD`/`LOCAL` zawsze `FAILED` | grep + tabela progów |
+| Z4-06 | ✅ | Ingest ocenia packi regułami `EC_2_1` — `STANDARD`/`LOCAL` zawsze `FAILED` — **NAPRAWIONE** `386ed14`: `resolve_pack_status` czyta tryb z wiersza packa | grep + tabela progów |
 | Z4-07 | 🔴 | Pack zablokowany kwotą wraca co 2 s bez końca — `mark_*_failed` nie rusza `attempts` | czytanie + `db/shards.rs:163` |
 | Z4-08 | 🔴 | `is_retryable()` uznaje 403/404 za przejściowe — odwołane klucze ponawiane ~37 dni | czytanie |
 | Z4-09 | 🔴 | `UploadWorker::run` kończy pętlę na dowolnym błędzie SQLite (w parze z Z1-02) | czytanie |
@@ -247,15 +247,15 @@ i **Z11-05**.
 | Z4-12 | ⚠️ | `with_webpki_roots()` — magazyn zaufania systemu ignorowany | czytanie |
 | Z4-13 | ⚠️ | `allow_http` z prefiksu endpointu — literówka cicho degraduje transport do HTTP | czytanie |
 | Z4-14 | ⚠️ | `#![allow(dead_code)]` na całym pliku 1116 linii | czytanie |
-| Z5-01 | 🔴 | Cache pisze do alternatywnych strumieni NTFS (`:` w nazwie pliku) | sonda NTFS |
+| Z5-01 | ✅ | Cache pisze do alternatywnych strumieni NTFS (`:` w nazwie pliku) — **NAPRAWIONE** `c4bf9ef`: plik cache nazwany skrótem SHA-256 | sonda NTFS |
 | Z6-01 | 🔴 | Wyłącznik awaryjny chmury zatrzaskuje się do restartu daemona | grep: 1 wołający |
 | Z6-02 | ⚠️ | `AppConfig::from_env()` przy każdej operacji chmurowej | czytanie |
-| Z6-03 | 🔴 | Scrubber weryfikuje shardy jeszcze niewysłane — `PENDING` idzie pierwszy w kolejce, 404 → `FAILED` → pack degradowany → repair pobiera 4 MiB bez powodu | czytanie + sonda SQLite |
+| Z6-03 | ✅ | Scrubber weryfikuje shardy jeszcze niewysłane — `PENDING` idzie pierwszy w kolejce, 404 → `FAILED` → pack degradowany → repair pobiera 4 MiB bez powodu — **NAPRAWIONE** `aa3980b`: scrubber pomija `PENDING`/`IN_PROGRESS` | czytanie + sonda SQLite |
 | Z6-04 | ✅ | `run_batch_now` bez `sleep`/kursora — `POST /repair/now` i `/reconcile/now` mogły nigdy nie wrócić | **NAPRAWIONE** `9768a5e` (ubocznie przy Z6-05) |
 | Z6-05 | ✅ | Repair bez licznika prób: nienaprawialny pack wracał co 10 s (~34 GiB egressu/dobę) i blokował wszystkie pozostałe | **NAPRAWIONE** `9768a5e` |
 | Z6-06 | ✅ | Repair nie sprawdzał `pack_shards.checksum` — odtwarzał z niezweryfikowanych shardów, a gc kasował oryginał | **NAPRAWIONE** `f667d4f` |
-| Z6-07 | 🔴 | Wyścig reconcile ↔ gc w gałęzi `LocalOnly` (brak osłony `!= 'UPLOADING'`, brak FK na `pack_locations`) | czytanie + schemat |
-| Z6-08 | ⚠️ | Dwie definicje sieroty; endpoint `/api/maintenance/gc` kasuje metadane bez obiektów w chmurze | czytanie + sonda SQLite |
+| Z6-07 | ✅ | Wyścig reconcile ↔ gc w gałęzi `LocalOnly` (brak osłony `!= 'UPLOADING'`, brak FK na `pack_locations`) — **NAPRAWIONE** `aa3980b`: nowy pack rekoncyliacji zawsze `UPLOADING` do chwili przepięcia chunka | czytanie + schemat |
+| Z6-08 | ✅ | Dwie definicje sieroty; endpoint `/api/maintenance/gc` kasuje metadane bez obiektów w chmurze — **NAPRAWIONE** `298d07c`: endpoint `gc-orphans` tylko pokazuje listę; `gc_orphan_packs` usunięte | czytanie + sonda SQLite |
 | Z6-09 | 🔴 | DEEP verify zawsze na pierwszym shardzie partii (`batch_index == 0`) — ≥576 MiB/dobę przy limicie 500 MiB | czytanie + sonda SQLite |
 | Z6-10 | ⚠️ | Klasyfikacja błędów przez `contains("404"/"500"/"tls")` na sklejce `display + debug + source` | czytanie |
 | Z6-11 | ⚠️ | Poprawka `request_checksum_calculation` tylko w `uploader.rs`; repair/scrubber/gc bez niej | grep |
@@ -316,7 +316,7 @@ i **Z11-05**.
 | Z9-14 | ⚠️ | `ApiError::Internal` odsyła surowy komunikat błędu do klienta | czytanie |
 | Z9-15 | ✅ | `/legacy` bez nagłówków bezpieczeństwa, które ma `/` (**scalone z Z11-03** — ta sama wada opisana dwukrotnie) — **NAPRAWIONE** `b69c23d`: trasa usunięta razem z Z11-03, więc brak nagłówków przestał mieć znaczenie. | czytanie |
 | Z9-16 | ⚠️ | Limitery nie czyszczą wpisów per IP; `JoinRateLimiter` karze maks. 30 s | czytanie |
-| Z9-17 | ⚠️ | Recovery restore nie unieważnia sesji ani nie aktualizuje poświadczenia DPAPI | czytanie |
+| Z9-17 | ✅ | Recovery restore nie unieważnia sesji ani nie aktualizuje poświadczenia DPAPI — **NAPRAWIONE** `cb77560`: odzyskanie kasuje wszystkie sesje i poświadczenie DPAPI w jednej transakcji | czytanie |
 | Z9-18 | ⚠️ | `share_base_url` buduje link z nagłówka `Host` | czytanie |
 | Z9-19 | ✅ | `POST /api/maintenance/repair-shell` — jedyna zmiana stanu w `maintenance.rs` bez kontroli roli — **NAPRAWIONE** `7bae0cb`. | audyt pokrycia |
 | Z9-20 | ✅ | `POST /api/onboarding/setup-provider` bez auth nadpisuje endpoint/bucket/klucze dostawcy także po onboardingu — packi lecą do cudzego bucketa — **NAPRAWIONE** `7bae0cb`. | czytanie |
@@ -332,7 +332,7 @@ i **Z11-05**.
 | Z9-30 | ✅ | `get_my_wrapped_key` (Viewer) oddaje owinięty VK dowolnego urządzenia — **NAPRAWIONE** `c4e5c40`. | czytanie |
 | Z9-31 | ⚠️ | `restart-daemon` tylko sygnalizuje shutdown; nic w daemonie go nie podnosi | czytanie |
 | Z10-01 | ✅ | CLI nie wysyła `Authorization` — 6 z 12 komend kończy się 403 (`ls`, `history`, `restore`, `pin`, `unpin`, `backup-now`). **NAPRAWIONE** `a5aabc6` (WP1.1): `omnidrive login` (`POST /api/unlock` → plik sesji z ACL) + nagłówek `Authorization` dokładany raz przez `Client::builder().default_headers`. | grep + audyt ACL |
-| Z10-02 | 🔴 | `omnidrive recovery restore` nadpisuje żywą `omnidrive.db` migawką z chmury — bez grafta, kopii i potwierdzenia | czytanie |
+| Z10-02 | ✅ | `omnidrive recovery restore` nadpisuje żywą `omnidrive.db` migawką z chmury — bez grafta, kopii i potwierdzenia — **NAPRAWIONE** `7e4e3da`: zapis obok bazy, `--apply` = kopia + graft, odmowa przy działającym demonie | czytanie |
 | Z10-03 | 🔴 | Tray i deinstalator zabijają daemona `taskkill /F` zamiast graceful shutdown → teardown z Z7-05 przepada, plaintext zostaje | czytanie + `.iss` |
 | Z10-04 | ✅ | `recovery restore` wymaga kompletu 3 dostawców w env — na maszynie z instalatora nie ruszy. **NAPRAWIONE** `a5aabc6` (WP1.1): gdy `omnidrive.db` istnieje, CLI czyta konfigurację dostawców z bazy (`connect_existing_db` + `from_onboarding_db_all`) zamiast z env. | czytanie |
 | Z10-05 | ✅ | Tray odpytuje `/api/vault/status` co 3 s, każde wywołanie mintuje sesję (Z9-01) — **NAPRAWIONE** `16a2fa2`. Skutek Z9-01, nie osobna wada — token znika u źródła. | czytanie + sonda |
@@ -357,7 +357,7 @@ i **Z11-05**.
 | Z11-02 | ✅ | `DELETE /api/onboarding/provider/{name}` bez auth kasuje konfigurację, a `ON DELETE CASCADE` zabiera poświadczenia DPAPI — **NAPRAWIONE** `7bae0cb`. | czytanie + schemat |
 | Z11-03 | ✅ | `legacy.html` (2258, pod `/legacy`) nie wysyła `Authorization` — 9 z 21 endpointów zwraca 403. Czwarty taki klient — **NAPRAWIONE** `b69c23d`: trasa `/legacy`, `get_legacy()` i `static/legacy.html` (2258 linii) usunięte w całości; `GET /legacy` → 404. | grep + audyt ról |
 | Z11-04 | ✅ | `OMNIDRIVE_E2E_TEST_MODE` w binarce produkcyjnej wyłącza workery integralności i **ustawia im status `Idle`**; `e2e_basic` asertuje te sfabrykowane statusy — **NAPRAWIONE** `04e55ed`. | czytanie `main.rs` + testu |
-| Z11-05 | 🔴 | `purge_trash` kasuje metadane, nie obiekty w chmurze — „usuń trwale" nie usuwa danych z bucketów | czytanie |
+| Z11-05 | ✅ | `purge_trash` kasuje metadane, nie obiekty w chmurze — „usuń trwale" nie usuwa danych z bucketów — **NAPRAWIONE** `298d07c`: jedna definicja sieroty (brak `chunk_refs`), worker GC kasuje obiekty w chmurze przed metadanymi | czytanie |
 | Z11-06 | ⚠️ | `/api/storage/cost` bez bramki robi N+1 zapytań przy każdym odświeżeniu dashboardu — **połowa NAPRAWIONA** `5e398a6` (bramka `ViewerCaller`); N+1 zapytań zostaje otwarte do F4/WP4.3. | czytanie |
 | Z11-07 | ⚠️ | `provider_connection_status` nigdy nie zwróci `FAILED` przy błędzie → ikona błędu w trayu jest martwa | czytanie obu stron |
 | Z11-08 | ⚠️ | `post_vault_lock` duplikuje teardown zamiast `lock_flow::force_lock_and_dismount`; lock nie czyści DPAPI, więc Z9-02 go odwraca | czytanie + CLAUDE.md |
@@ -2235,12 +2235,12 @@ z 10** (Z6-08).
 
 | ID | Waga | Rzecz | Potwierdzone jak |
 | --- | --- | --- | --- |
-| Z6-03 | 🔴 | Scrubber weryfikuje shardy jeszcze niewysłane: `get_next_shards_for_scrub` bez `WHERE`, a `last_verified_at IS NULL` stawia je pierwsze → 404 → `FAILED` + `MISSING` → pack `COMPLETED_DEGRADED` → repair pobiera 4 MiB na packu, któremu nic nie było | czytanie + sonda SQLite (świeży `PENDING` = pozycja 1 z 16) |
+| Z6-03 | ✅ | Scrubber weryfikuje shardy jeszcze niewysłane: `get_next_shards_for_scrub` bez `WHERE`, a `last_verified_at IS NULL` stawia je pierwsze → 404 → `FAILED` + `MISSING` → pack `COMPLETED_DEGRADED` → repair pobiera 4 MiB na packu, któremu nic nie było — **NAPRAWIONE** `aa3980b`: scrubber pomija `PENDING`/`IN_PROGRESS` | czytanie + sonda SQLite (świeży `PENDING` = pozycja 1 z 16) |
 | Z6-04 | ✅ | `run_batch_now` bez `sleep` i bez kursora: `continue` przy `!pack_requires_healthy` i przy wczesnym `Ok(())` z `repair_pack` dawał pętlę bez wyjścia w handlerze HTTP | **NAPRAWIONE** `9768a5e` — kursor odwiedzonych packów |
 | Z6-05 | ✅ | `get_next_degraded_pack` = `ORDER BY pack_id LIMIT 1`, zero prób/backoffu/skip-listy → nienaprawialny pack wracał co 10 s i blokował naprawę wszystkich pozostałych | **NAPRAWIONE** `9768a5e` — odroczenie jak w `upload_jobs` |
 | Z6-06 | ✅ | Repair nie sprawdzał `pack_shards.checksum` — tylko długość; uszkodzony shard → RS odtwarzał śmieci → `COMPLETED_HEALTHY`, a przy rekoncyliacji gc kasował oryginał **wraz z obiektami w chmurze** | **NAPRAWIONE** `f667d4f` |
-| Z6-07 | 🔴 | Wyścig reconcile ↔ gc w gałęzi `LocalOnly`: pack powstaje jako `Healthy`, więc osłona `status != 'UPLOADING'` go nie obejmuje; gc kasuje wiersz **i manifest `.odpk` ze spoola**, a `pack_locations` nie ma FK do `packs` → chunk wskazuje nieistniejący pack | czytanie + `schema.rs:345` (brak FK) + sprawdzony fallback dla ścieżki chmurowej |
-| Z6-08 | ⚠️ | Dwie definicje sieroty; endpoint `/api/maintenance/gc` kasuje metadane **bez** kasowania obiektów w chmurze — klucze przepadają razem z `pack_shards` | czytanie obu funkcji + sonda (2 z 10 packów spełniają tylko kryterium endpointu) |
+| Z6-07 | ✅ | Wyścig reconcile ↔ gc w gałęzi `LocalOnly`: pack powstaje jako `Healthy`, więc osłona `status != 'UPLOADING'` go nie obejmuje; gc kasuje wiersz **i manifest `.odpk` ze spoola**, a `pack_locations` nie ma FK do `packs` → chunk wskazuje nieistniejący pack — **NAPRAWIONE** `aa3980b`: nowy pack rekoncyliacji zawsze `UPLOADING` do chwili przepięcia chunka | czytanie + `schema.rs:345` (brak FK) + sprawdzony fallback dla ścieżki chmurowej |
+| Z6-08 | ✅ | Dwie definicje sieroty; endpoint `/api/maintenance/gc` kasuje metadane **bez** kasowania obiektów w chmurze — klucze przepadają razem z `pack_shards` — **NAPRAWIONE** `298d07c`: endpoint `gc-orphans` tylko pokazuje listę; `gc_orphan_packs` usunięte | czytanie obu funkcji + sonda (2 z 10 packów spełniają tylko kryterium endpointu) |
 | Z6-09 | 🔴 | `batch_index.is_multiple_of(modulus)` — indeks 0 zawsze trafia, więc pierwszy shard każdej partii idzie DEEP; „spokojny tryb" małego vaulta nic nie zmienia. Dla vaulta >100 packów daje ≥576 MiB/dobę przy limicie 500 MiB → zatrzask z Z6-01 | czytanie + sonda (jedyna weryfikacja DEEP: `id=36`, `36 % 100 ≠ 0`) |
 | Z6-10 | ⚠️ | Klasyfikacja błędów przez `contains("404"/"500"/"tls"/"dns")` na sklejce `display + debug + source`; `MISSING` sprawdzane przed `transient`. Ten sam wzorzec decyduje w `gc.rs` o uznaniu skasowania za udane | czytanie |
 | Z6-11 | ⚠️ | Poprawka `request_checksum_calculation(WhenRequired)` istnieje wyłącznie w `uploader.rs`; repair/scrubber/gc budują klienta S3 bez niej, a test regresyjny pilnuje tylko uploadera | grep: 1 trafienie w kodzie produkcyjnym |
@@ -2857,7 +2857,7 @@ wysyłany zamiast biblioteki. Plik ma 19 927 bajtów — jest zminifikowany, bez
 | Z9-14 | ⚠️ | `ApiError::Internal` odsyła surowy komunikat (pełny tekst błędu SQLite, ścieżki) w ciele odpowiedzi | czytanie `api_error.rs:103-110` |
 | Z9-15 | ✅ | `/legacy` serwowane bez `no-store`, `X-Frame-Options` i `Referrer-Policy`, które `/` ustawia (**scalone z Z11-03** — ta sama wada opisana dwukrotnie) — **NAPRAWIONE** `b69c23d`: trasa usunięta razem z Z11-03. | czytanie `mod.rs:348-361` |
 | Z9-16 | ⚠️ | Oba limitery trzymają wpis per IP w `DashMap` i czyszczą go tylko przy sukcesie; `JoinRateLimiter` karze maksymalnie 30 s | czytanie `mod.rs:39-144` |
-| Z9-17 | ⚠️ | `POST /api/recovery/restore` nie unieważnia istniejących sesji ani nie aktualizuje poświadczenia DPAPI — po odzyskaniu „Windows Hello" próbuje odblokować starym hasłem i cicho pada | czytanie `recovery.rs:358-395` |
+| Z9-17 | ✅ | `POST /api/recovery/restore` nie unieważnia istniejących sesji ani nie aktualizuje poświadczenia DPAPI — po odzyskaniu „Windows Hello" próbuje odblokować starym hasłem i cicho pada — **NAPRAWIONE** `cb77560`: odzyskanie kasuje wszystkie sesje i poświadczenie DPAPI w jednej transakcji | czytanie `recovery.rs:358-395` |
 | Z9-18 | ⚠️ | `share_base_url` buduje link z nagłówka `Host` żądania | czytanie `sharing.rs:537-543` |
 | Z9-19 | ✅ | `POST /api/maintenance/repair-shell` — jedyna operacja zmieniająca stan w `maintenance.rs` bez kontroli roli; bez ciała, więc też przez CSRF. Robi `subst O:` i zapisy do `HKCU` — **NAPRAWIONE** `7bae0cb`. | audyt pokrycia + czytanie `maintenance.rs:532` |
 
@@ -3331,7 +3331,7 @@ testów: `subst /D` w `Drop`, nie w `shutdown()`.
 | ID | Waga | Rzecz | Potwierdzone jak |
 | --- | --- | --- | --- |
 | Z10-01 | ✅ | `omnidrive-cli` nie wysyła `Authorization` — grep: 0 trafień. 6 z 12 komend (`ls`, `history`, `restore`, `pin`, `unpin`, `recovery backup-now`) kończy się 403; działają tylko te trafiające w endpointy bez bramki. **NAPRAWIONE** `a5aabc6` (WP1.1): `omnidrive login` zapisuje `session_token` w `%LOCALAPPDATA%\OmniDrive\cli-session` (ACL tylko dla użytkownika), a `--api-token` / `OMNIDRIVE_API_TOKEN` / plik sesji zasilają jeden nagłówek `Authorization` dokładany dla każdej komendy. | grep + zestawienie z audytem ACL warstwy 9 |
-| Z10-02 | 🔴 | `omnidrive recovery restore` nadpisuje **żywą `omnidrive.db`** migawką z chmury: surowe `fs::write`, bez grafta, bez kopii, bez potwierdzenia i bez sprawdzenia, czy daemon trzyma plik | czytanie `main.rs:592-620` + `disaster_recovery.rs:755-764` |
+| Z10-02 | ✅ | `omnidrive recovery restore` nadpisuje **żywą `omnidrive.db`** migawką z chmury: surowe `fs::write`, bez grafta, bez kopii, bez potwierdzenia i bez sprawdzenia, czy daemon trzyma plik — **NAPRAWIONE** `7e4e3da`: zapis obok bazy, `--apply` = kopia + graft, odmowa przy działającym demonie | czytanie `main.rs:592-620` + `disaster_recovery.rs:755-764` |
 | Z10-03 | 🔴 | Tray zabija daemona `taskkill /F` zamiast wołać `POST /api/settings/restart-daemon`; to samo robi `[UninstallRun]` instalatora → sekwencja z Z7-05 nie ma szans się wykonać, plaintext zostaje na dysku | czytanie `main.rs:204-248` + `omnidrive.iss` |
 | Z10-04 | ✅ | `recovery restore` używa `MetadataBackupProviderManager::from_env()`, które wymaga kompletu trzech dostawców w env (Z4-10) — na maszynie z instalatora sekrety są w bazie, więc komenda nie ruszy. **NAPRAWIONE** `a5aabc6` (WP1.1): gdy `omnidrive.db` istnieje, CLI otwiera ją przez `connect_existing_db` (read-only, bez migracji) i woła `from_onboarding_db_all`, zamykając połączenie przed samym `restore`; bez bazy — dawne `from_env()`. | czytanie + `onboarding.rs` |
 | Z10-05 | ✅ | Tray odpytuje `/api/vault/status` co 3 s, a ten mintuje sesję przy każdym wywołaniu (Z9-01) — 20 nieusuwalnych wierszy `user_sessions` na minutę — **NAPRAWIONE** `16a2fa2`. Skutek Z9-01, nie osobna wada — token znika u źródła. | czytanie `POLL_INTERVAL` + sonda rozkładu odstępów |
@@ -3565,7 +3565,7 @@ a nie wykonanie kroków.
 | Z11-02 | ✅ | `DELETE /api/onboarding/provider/{name}` bez uwierzytelnienia kasuje konfigurację dostawcy, a `ON DELETE CASCADE` usuwa razem z nią zapieczętowane DPAPI poświadczenia — **NAPRAWIONE** `7bae0cb`. | czytanie `onboarding.rs:896` + `schema.rs:90` |
 | Z11-03 | ✅ | `static/legacy.html` (2258 linii, serwowane pod `/legacy`) nie wysyła `Authorization` — 9 z 21 wołanych endpointów zwraca 403. Czwarty klient z tym samym defektem co Z7-01 i Z10-01 — **NAPRAWIONE** `b69c23d`: trasa, handler i plik usunięte w całości; `GET /legacy` → 404. | grep (0 trafień `Bearer`) + zestawienie z audytem ról |
 | Z11-04 | ✅ | `OMNIDRIVE_E2E_TEST_MODE` czytane przez binarkę produkcyjną: startuje daemona bez workerów integralności i **ustawia im status `Idle`**. `e2e_basic` asertuje właśnie te sfabrykowane statusy, więc test zdrowia workerów niczego nie sprawdza — **NAPRAWIONE** `04e55ed`. | czytanie `main.rs:110,320,382` + `e2e_basic.rs:81-85` |
-| Z11-05 | 🔴 | `purge_trash` kasuje `chunk_refs` i wiersz inode'a, ale **nie obiekty w chmurze** — „usuń trwale" zostawia zaszyfrowane dane w trzech bucketach i zrywa ostatnie powiązanie, po którym gc mógłby je znaleźć | czytanie `files.rs:257-280` |
+| Z11-05 | ✅ | `purge_trash` kasuje `chunk_refs` i wiersz inode'a, ale **nie obiekty w chmurze** — „usuń trwale" zostawia zaszyfrowane dane w trzech bucketach i zrywa ostatnie powiązanie, po którym gc mógłby je znaleźć — **NAPRAWIONE** `298d07c`: jedna definicja sieroty (brak `chunk_refs`), worker GC kasuje obiekty w chmurze przed metadanymi | czytanie `files.rs:257-280` |
 | Z11-06 | ⚠️ | `/api/storage/cost` bez bramki: `list_active_packs(100_000)` + jedno zapytanie na pack w `count_reconcile_backlog` (N+1), wołane przy każdym odświeżeniu dashboardu — **połowa NAPRAWIONA** `5e398a6` (bramka `ViewerCaller`); N+1 zapytań zostaje otwarte do F4/WP4.3. | czytanie `diagnostics.rs:518-525, 682-694` |
 | Z11-07 | ⚠️ | `provider_connection_status` zwraca `DEGRADED` dla `FAILED` z błędem, a tray sprawdza dokładnie `== "FAILED"` — ikona błędu dostawcy nigdy się nie zapali | czytanie `diagnostics.rs:729-738` + `omnidrive-tray/main.rs:145` |
 | Z11-08 | ⚠️ | `post_vault_lock` inline'uje teardown zamiast wołać `lock_flow::force_lock_and_dismount` (wskazany w `CLAUDE.md` jako jedyne źródło prawdy); żadna ścieżka blokady nie czyści poświadczenia DPAPI, więc Z9-02 natychmiast ją odwraca | czytanie `vault.rs:1008-1021` + `CLAUDE.md` |
