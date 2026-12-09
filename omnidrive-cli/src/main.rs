@@ -80,7 +80,10 @@ enum RecoveryCommand {
     Status,
     #[command(alias = "snapshot-local")]
     BackupNow,
-    Restore,
+    Restore {
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -273,7 +276,9 @@ async fn main() {
         Command::Recovery { command } => match command {
             RecoveryCommand::Status => recovery_status(&client, &api_base).await,
             RecoveryCommand::BackupNow => backup_now(&client, &api_base).await,
-            RecoveryCommand::Restore => restore_from_cloud().await,
+            RecoveryCommand::Restore { apply } => {
+                restore_from_cloud(&client, &api_base, apply).await
+            }
         },
         Command::Service { command } => match command {
             ServiceCommand::Register => register_service_autostart(),
@@ -633,7 +638,19 @@ async fn maintenance_errors(client: &Client, api_base: &str) -> Result<(), CliEr
     Ok(())
 }
 
-async fn restore_from_cloud() -> Result<(), CliError> {
+async fn restore_from_cloud(client: &Client, api_base: &str, apply: bool) -> Result<(), CliError> {
+    if apply
+        && client
+            .get(format!("{api_base}/api/health"))
+            .send()
+            .await
+            .is_ok()
+    {
+        return Err(CliError::Api(
+            "OmniDrive daemon is running — stop it before `recovery restore --apply`".to_string(),
+        ));
+    }
+
     let output_db_path = env::var("OMNIDRIVE_DB_PATH")
         .map(PathBuf::from)
         .or_else(|_| {
@@ -670,11 +687,45 @@ async fn restore_from_cloud() -> Result<(), CliError> {
             })?
     };
 
-    restore_metadata_from_cloud(&provider_manager, &passphrase, &output_db_path, None)
+    let file_name = output_db_path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "omnidrive.db".to_string());
+    let restored_path = output_db_path.with_file_name(format!("{file_name}.restored"));
+    restore_metadata_from_cloud(&provider_manager, &passphrase, &restored_path, None)
         .await
         .map_err(|err| CliError::Api(format!("restore failed: {err}")))?;
 
-    println!("Restored metadata database to {}", output_db_path.display());
+    if !apply {
+        println!(
+            "Snapshot written to {}. Run again with --apply (daemon stopped) to graft it into {}.",
+            restored_path.display(),
+            output_db_path.display()
+        );
+        return Ok(());
+    }
+
+    if output_db_path.exists() {
+        let backup_path = output_db_path.with_file_name(format!("{file_name}.pre-restore.bak"));
+        std::fs::copy(&output_db_path, &backup_path)
+            .map_err(|err| CliError::Api(format!("backup before restore failed: {err}")))?;
+        println!("Backed up current database to {}", backup_path.display());
+    }
+    let pool = db::init_db(&sqlite_url_from_path(&output_db_path))
+        .await
+        .map_err(|err| CliError::Api(format!("failed to open database: {err}")))?;
+    let report = db::graft_restored_metadata_snapshot(&pool, &restored_path)
+        .await
+        .map_err(|err| CliError::Api(format!("graft failed: {err}")))?;
+    pool.close().await;
+
+    println!(
+        "Grafted vault {} into {} ({} inodes, {} revisions)",
+        report.vault_id,
+        output_db_path.display(),
+        report.restored_inodes,
+        report.restored_revisions
+    );
     Ok(())
 }
 

@@ -158,3 +158,27 @@ async fn cli_login_then_authenticated_commands() {
         status.stdout, status.stderr
     );
 }
+
+#[tokio::test]
+async fn cli_restore_apply_refuses_while_the_daemon_is_running() {
+    let binary = omnidrive_binary_path();
+    let harness = common::DaemonHarness::spawn()
+        .await
+        .expect("daemon harness spawn");
+    let localapp = harness.temp_root.join("localapp");
+
+    let run = run_cli(
+        &binary,
+        &localapp,
+        &harness.base_url,
+        &["recovery", "restore", "--apply"],
+        None,
+    );
+
+    assert!(!run.success, "stdout={} stderr={}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("daemon is running"),
+        "stderr={}",
+        run.stderr
+    );
+}
