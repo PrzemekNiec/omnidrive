@@ -158,7 +158,6 @@ impl RepairWorker {
     }
 
     pub async fn run(self) -> Result<(), RepairError> {
-        db::reset_in_progress_pack_shards(&self.pool).await?;
         diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
 
         loop {
@@ -405,6 +404,12 @@ impl RepairWorker {
                 db::mark_pack_shard_completed(&self.pool, &pack.pack_id, missing.shard_index)
                     .await?;
                 db::update_pack_status(&self.pool, &pack.pack_id, PackStatus::Healthy).await?;
+                let _ = fs::remove_file(local_shard_path(
+                    &self.spool_dir,
+                    &pack.pack_id,
+                    missing_index,
+                ))
+                .await;
                 info!(
                     "repair degraded pack complete: pack={} shard={} provider={}",
                     pack.pack_id, missing.shard_index, missing.provider

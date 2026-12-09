@@ -32,11 +32,20 @@ pub async fn load_shared_config(
         .hyper_builder(hyper_builder)
         .build(https_connector);
 
+    if allow_http {
+        tracing::warn!(
+            "[TRANSPORT] S3 client allows plain HTTP — traffic to this endpoint is unencrypted"
+        );
+    }
+
     aws_config::defaults(aws_config::BehaviorVersion::latest())
         .http_client(http_client)
         .region(region)
         .timeout_config(timeout_config)
         .retry_config(RetryConfig::adaptive())
+        .request_checksum_calculation(
+            aws_smithy_types::checksum_config::RequestChecksumCalculation::WhenRequired,
+        )
         .load()
         .await
 }
@@ -51,5 +60,16 @@ mod tests {
         let cfg =
             load_shared_config(Region::new("auto"), TimeoutConfig::builder().build(), true).await;
         assert!(cfg.retry_config().is_some());
+    }
+
+    #[tokio::test]
+    async fn every_s3_client_inherits_checksums_only_when_required() {
+        let cfg =
+            load_shared_config(Region::new("auto"), TimeoutConfig::builder().build(), true).await;
+        let s3 = aws_sdk_s3::config::Builder::from(&cfg).build();
+        assert!(matches!(
+            s3.request_checksum_calculation(),
+            Some(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
+        ));
     }
 }

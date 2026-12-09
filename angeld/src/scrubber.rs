@@ -127,9 +127,9 @@ impl ScrubberWorker {
         let modulus = self.effective_deep_verify_modulus(pack_count);
 
         let mut processed = 0usize;
-        for (idx, shard) in batch.into_iter().enumerate() {
+        for shard in batch {
             processed += 1;
-            let use_deep = self.should_deep_verify_with(&shard, idx, modulus);
+            let use_deep = draws_deep_verify(modulus);
             if let Err(err) = self.verify_shard(&shard, use_deep).await {
                 warn!(
                     "scrubber verification error pack={} shard={} provider={}: {}",
@@ -386,25 +386,6 @@ impl ScrubberWorker {
             }
         }
     }
-
-    fn should_deep_verify(&self, shard: &db::ScrubShardRecord, batch_index: usize) -> bool {
-        self.should_deep_verify_with(shard, batch_index, self.deep_verify_modulus)
-    }
-
-    fn should_deep_verify_with(
-        &self,
-        shard: &db::ScrubShardRecord,
-        batch_index: usize,
-        modulus: usize,
-    ) -> bool {
-        if modulus == 0 {
-            return false;
-        }
-        batch_index.is_multiple_of(modulus)
-            || usize::try_from(shard.id)
-                .ok()
-                .is_some_and(|id| id % modulus == 0)
-    }
 }
 
 pub async fn run_scrub_batch_now(pool: SqlitePool) -> Result<usize, ScrubberError> {
@@ -547,4 +528,23 @@ fn hex_sha256(bytes: &[u8]) -> String {
         let _ = write!(&mut encoded, "{byte:02x}");
     }
     encoded
+}
+
+fn draws_deep_verify(modulus: usize) -> bool {
+    use rand::Rng;
+    modulus != 0 && rand::thread_rng().gen_range(0..modulus) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_verify_downloads_about_one_shard_in_modulus_not_one_per_batch() {
+        let draws = 20_000;
+        let deep = (0..draws).filter(|_| draws_deep_verify(10)).count();
+        assert!((1_500..2_500).contains(&deep), "deep={deep} of {draws}");
+        assert!(!(0..1_000).any(|_| draws_deep_verify(0)));
+        assert!((0..1_000).all(|_| draws_deep_verify(1)));
+    }
 }

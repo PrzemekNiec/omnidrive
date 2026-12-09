@@ -1077,7 +1077,8 @@ pub async fn run_metadata_fetch_now(
         return Ok(None);
     }
 
-    let encoded = download_snapshot_bytes(provider_manager, &newest_key).await?;
+    let encoded = download_snapshot_bytes(Some(pool), provider_manager, &newest_key).await?;
+    db::set_last_applied_roster_snapshot_at(pool, newest_created_at).await?;
 
     let plaintext = match decrypt_metadata_backup_with_master(&encoded, master_key) {
         Ok(bytes) => bytes,
@@ -1115,8 +1116,6 @@ pub async fn run_metadata_fetch_now(
             return Ok(None);
         }
     };
-
-    db::set_last_applied_roster_snapshot_at(pool, newest_created_at).await?;
 
     info!(
         "metadata fetch applied snapshot created_at={} devices_added={} members_added={}",
@@ -1165,6 +1164,7 @@ async fn collect_newest_snapshot_key(
 }
 
 async fn download_snapshot_bytes(
+    pool: Option<&SqlitePool>,
     provider_manager: &MetadataBackupProviderManager,
     key: &str,
 ) -> Result<Vec<u8>, DisasterRecoveryError> {
@@ -1174,7 +1174,7 @@ async fn download_snapshot_bytes(
 
     let mut errors = Vec::new();
     for provider in &provider_manager.download_providers {
-        match provider.download_bytes(None, key).await {
+        match provider.download_bytes(pool, key).await {
             Ok(bytes) => return Ok(bytes),
             Err(err) => errors.push(err.to_string()),
         }
@@ -1406,9 +1406,12 @@ fn temporary_plaintext_snapshot_path(output_enc_path: &Path) -> PathBuf {
 }
 
 pub fn temporary_encrypted_backup_path() -> PathBuf {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "omnidrive-metadata-backup-{}.db.enc",
-        unix_timestamp_ms().unwrap_or(0)
+        "omnidrive-metadata-backup-{}-{}-{}.db.enc",
+        unix_timestamp_ms().unwrap_or(0),
+        std::process::id(),
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))
 }
 
@@ -1986,6 +1989,79 @@ mod tests {
             "second call must be idempotent (Ok(None))"
         );
 
+        let _ = fs::remove_dir_all(&test_root).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetch_now_does_not_download_a_rejected_snapshot_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use omnidrive_core::crypto::{RootKdfParams, derive_root_keys};
+
+        let test_root = env::temp_dir().join(format!(
+            "omnidrive-dr-fetch-foreign-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(&test_root).await?;
+        let kdf_params = RootKdfParams::new(1, vec![0xABu8; 16], 65_536, 3, 1);
+        let master_key = derive_root_keys(b"fetch-test-passphrase", &kdf_params)?.master_key;
+
+        let url = |name: &str| {
+            format!(
+                "sqlite://{}",
+                test_root.join(name).to_string_lossy().replace('\\', "/")
+            )
+        };
+        let pool_a = db::init_db(&url("device_a.db")).await?;
+        sqlx::query(
+            "INSERT INTO vault_state (id, master_key_salt, argon2_params, vault_id) \
+             VALUES (1, ?, 'test', 'vault-mine')",
+        )
+        .bind(vec![0u8; 16])
+        .execute(&pool_a)
+        .await?;
+
+        let foreign_db = test_root.join("foreign.db");
+        {
+            let sp = db::init_db(&url("foreign.db")).await?;
+            sqlx::query(
+                "INSERT INTO vault_state (id, master_key_salt, argon2_params, vault_id) \
+                 VALUES (1, ?, 'test', 'vault-someone-else')",
+            )
+            .bind(vec![0u8; 16])
+            .execute(&sp)
+            .await?;
+            sp.close().await;
+        }
+        let enc_path = test_root.join("foreign.db.enc");
+        encrypt_metadata_snapshot(&foreign_db, &enc_path, &master_key, &kdf_params).await?;
+
+        let created_at: i64 = 1_700_000_000_000;
+        let local_store = LocalMetadataBackupStore {
+            root: test_root.join("local_store"),
+        };
+        let target_path = local_store.root.join(
+            format!("_omnidrive/system/metadata/snapshots/{created_at}.db.enc").replace('/', "\\"),
+        );
+        fs::create_dir_all(target_path.parent().unwrap()).await?;
+        fs::copy(&enc_path, &target_path).await?;
+        let pm = MetadataBackupProviderManager {
+            uploaders: Vec::new(),
+            download_providers: Vec::new(),
+            local_store: Some(local_store),
+        };
+
+        assert!(
+            run_metadata_fetch_now(&pool_a, &pm, &master_key)
+                .await?
+                .is_none()
+        );
+
+        assert_eq!(
+            db::get_last_applied_roster_snapshot_at(&pool_a).await?,
+            Some(created_at),
+            "a snapshot that cannot be applied must not be fetched again every hour"
+        );
         let _ = fs::remove_dir_all(&test_root).await;
         Ok(())
     }
