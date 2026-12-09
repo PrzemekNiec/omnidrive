@@ -228,8 +228,8 @@ pub async fn get_vault_config(pool: &SqlitePool) -> Result<Option<VaultConfigRec
 }
 
 #[allow(dead_code)]
-pub async fn set_vault_config(
-    pool: &SqlitePool,
+pub async fn set_vault_config<'e>(
+    pool: impl sqlx::SqliteExecutor<'e>,
     salt: &[u8],
     parameter_set_version: i64,
     memory_cost_kib: i64,
@@ -282,8 +282,8 @@ pub async fn get_all_wrapped_deks(pool: &SqlitePool) -> Result<Vec<WrappedDekRec
 
 /// Update a single DEK's wrapped blob and vault_key_gen after rotation.
 #[allow(dead_code)]
-pub async fn update_wrapped_dek(
-    pool: &SqlitePool,
+pub async fn update_wrapped_dek<'e>(
+    pool: impl sqlx::SqliteExecutor<'e>,
     dek_id: i64,
     new_wrapped_dek: &[u8],
     new_vault_key_gen: i64,
@@ -303,8 +303,8 @@ pub async fn update_wrapped_dek(
 
 /// Update vault_state with new salt, argon2_params, encrypted_vault_key and bumped generation.
 #[allow(dead_code)]
-pub async fn rotate_vault_state(
-    pool: &SqlitePool,
+pub async fn rotate_vault_state<'e>(
+    pool: impl sqlx::SqliteExecutor<'e>,
     new_salt: &[u8],
     new_argon2_params: &str,
     new_encrypted_vault_key: &[u8],

@@ -371,8 +371,8 @@ pub async fn backfill_uuid_user_ids(pool: &SqlitePool) -> Result<u32, sqlx::Erro
         return Ok(0);
     }
 
-    let mut conn = pool.acquire().await?;
-    sqlx::query("PRAGMA foreign_keys = OFF")
+    let mut conn = pool.begin().await?;
+    sqlx::query("PRAGMA defer_foreign_keys = ON")
         .execute(&mut *conn)
         .await?;
 
@@ -412,15 +412,44 @@ pub async fn backfill_uuid_user_ids(pool: &SqlitePool) -> Result<u32, sqlx::Erro
         count += 1;
     }
 
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&mut *conn)
-        .await?;
+    conn.commit().await?;
     Ok(count)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_uuid_backfill_returns_the_connection_with_foreign_keys_on() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        create_user(&pool, "owner-dev1", "Legacy", None, "local", None)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER block_user_delete BEFORE DELETE ON users \
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(backfill_uuid_user_ids(&pool).await.is_err());
+
+        let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(fk, 1);
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            users, 1,
+            "failed backfill must not leave a half-copied user"
+        );
+    }
 
     // ── Epic 34: Multi-user CRUD tests ──────────────────────────────
 

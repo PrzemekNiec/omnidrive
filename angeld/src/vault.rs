@@ -251,7 +251,12 @@ impl VaultKeyStore {
                     envelope_key,
                 )
             }
-            _ => {
+            Some(_) => {
+                return Err(VaultError::InvalidConfig(
+                    "encrypted_vault_key has an invalid length — refusing to replace it",
+                ));
+            }
+            None => {
                 // No V2 key yet — first unlock on a fresh/V1 vault.
                 // Generate a random Vault Key, wrap it, and store it.
                 if initialized {
@@ -625,19 +630,17 @@ impl VaultKeyStore {
             new_params.lanes
         );
 
-        // Update vault_state (salt, params, wrapped vault key, generation)
+        let mut tx = pool.begin().await?;
         db::rotate_vault_state(
-            pool,
+            &mut *tx,
             &new_salt,
             &argon2_params_json,
             &wrapped_new_vault_key,
             new_generation,
         )
         .await?;
-
-        // Update vault_config salt for future derivations
         db::set_vault_config(
-            pool,
+            &mut *tx,
             &new_salt,
             i64::from(new_params.parameter_set_version),
             i64::from(new_params.memory_cost_kib),
@@ -645,11 +648,10 @@ impl VaultKeyStore {
             i64::from(new_params.lanes),
         )
         .await?;
-
-        // Re-wrap each DEK
         for (dek_id, new_wrapped) in &rewrapped {
-            db::update_wrapped_dek(pool, *dek_id, new_wrapped, new_generation).await?;
+            db::update_wrapped_dek(&mut *tx, *dek_id, new_wrapped, new_generation).await?;
         }
+        tx.commit().await?;
 
         // ── Step 6: Update in-memory keys ──
         *self.inner.write().await = Some(UnlockedVaultKeys::with_envelope_key(
@@ -1105,6 +1107,57 @@ mod tests {
         assert!(!second.initialized);
         assert_eq!(store_a.require_key().await?, store_b.require_key().await?);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_passphrase_rotation_leaves_the_old_passphrase_working()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = db::init_db("sqlite::memory:").await?;
+        let store = VaultKeyStore::new();
+        store.unlock(&pool, "old-passphrase").await?;
+        let (_, dek_a) = store.get_or_create_dek(&pool, 10).await?;
+        let (dek_b_id, _) = store.get_or_create_dek(&pool, 20).await?;
+        let dek_a_bytes = dek_a.expose_secret().clone();
+
+        sqlx::query(&format!(
+            "CREATE TRIGGER crash_mid_rotation BEFORE UPDATE ON data_encryption_keys \
+             WHEN NEW.dek_id = {dek_b_id} BEGIN SELECT RAISE(ABORT, 'injected crash'); END"
+        ))
+        .execute(&pool)
+        .await?;
+
+        assert!(
+            store
+                .rotate_vault_key(&pool, "new-passphrase")
+                .await
+                .is_err()
+        );
+
+        let reopened = VaultKeyStore::new();
+        reopened.unlock(&pool, "old-passphrase").await?;
+        let (_, dek_a_again) = reopened.get_or_create_dek(&pool, 10).await?;
+        assert_eq!(dek_a_again.expose_secret(), &dek_a_bytes);
+        let vault = db::get_vault_params(&pool).await?.unwrap();
+        assert_eq!(vault.vault_key_generation, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn corrupted_envelope_key_fails_unlock_instead_of_being_replaced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = db::init_db("sqlite::memory:").await?;
+        VaultKeyStore::new().unlock(&pool, "1234").await?;
+        sqlx::query("UPDATE vault_state SET encrypted_vault_key = X'0102' WHERE id = 1")
+            .execute(&pool)
+            .await?;
+
+        assert!(VaultKeyStore::new().unlock(&pool, "1234").await.is_err());
+        let stored: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT encrypted_vault_key FROM vault_state WHERE id = 1")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(stored, Some(vec![1, 2]));
         Ok(())
     }
 
