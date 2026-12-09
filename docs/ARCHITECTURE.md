@@ -19,8 +19,8 @@ przy pierwszym przejściu zostały pominięte. Przegląd zamknął się na **147
 **43 × 🔴**, **100 × ⚠️**, **4 × ✅** (naprawione w trakcie: Z4-01, Z6-04, Z6-05, Z6-06).
 Sześć sesji, 121 plików `.rs`, ~48 000 linii kodu plus ~7600 linii statyków.
 
-**Stan rejestru po Fazie 2 (2026-12-09): 154 pozycje** — **28 × 🔴**,
-**81 × ⚠️**, **45 × ✅** (Faza 2: Z8-03, Z8-04, Z11-15 naprawione w WP2.1 `05135e1`, Z8-10 i Z8-12 w WP2.2 `8cea13f`, Z9-22 w WP2.3 `64b09db`, **Z10-22** dołożone i naprawione przy sondzie D2; Z7-01, Z10-06 i Z10-09 naprawione w WP1.2 `c8cb7d2`, **Z10-21** dołożone przy pisaniu jego briefu; Z10-18 naprawione w WP1.5 `dd50a35`; Z10-01 i Z10-04 naprawione w WP1.1 `a5aabc6`; Z9-24 naprawione w WP1.4 `93fdea1`; Z8-01 naprawione w WP6.1 `5d59278`; **Z10-20** dołożone przy
+**Stan rejestru po Fazie 6a (2026-12-09): 154 pozycje** — **26 × 🔴**,
+**80 × ⚠️**, **48 × ✅** (Faza 6a: Z8-02 w WP6.2 `f2ca5c5`, Z7-04 i Z7-14 w WP6.5 `ea0afb6`; Faza 2: Z8-03, Z8-04, Z11-15 naprawione w WP2.1 `05135e1`, Z8-10 i Z8-12 w WP2.2 `8cea13f`, Z9-22 w WP2.3 `64b09db`, **Z10-22** dołożone i naprawione przy sondzie D2; Z7-01, Z10-06 i Z10-09 naprawione w WP1.2 `c8cb7d2`, **Z10-21** dołożone przy pisaniu jego briefu; Z10-18 naprawione w WP1.5 `dd50a35`; Z10-01 i Z10-04 naprawione w WP1.1 `a5aabc6`; Z9-24 naprawione w WP1.4 `93fdea1`; Z8-01 naprawione w WP6.1 `5d59278`; **Z10-20** dołożone przy
 weryfikacji kontrolera tego samego pakietu i naprawione `3c8d61d`). Doszły trzy pozycje (**Z10-16**, **Z10-17** i **Z10-18** — wykryte przy weryfikacji Fazy 0
 i przy pierwszym zielonym przejściu hooka pre-push), z czego Z10-16, Z10-17, Z10-18 i Z10-15 są już naprawione,
 naprawionych jest 22 nowych (WP1.3 zamknęło Z11-03 i Z9-15), a siedem zmieniło wagę po przyjęciu kryterium skutku.
@@ -267,7 +267,7 @@ i **Z11-05**.
 | Z7-01 | ✅ | Rejestrowe menu kontekstowe (`shell_integration.rs`) nie wysyła `Authorization` — 5/5 pozycji zwraca 401. **Uściślenie w §8.8:** DLL rozszerzenia to osobna implementacja, chodzi przez Named Pipe (Z8-01), nie przez HTTP — **NAPRAWIONE** `c8cb7d2` (WP1.2, decyzja D1): `shell_integration.rs` usunięty w całości, jedynym menu jest DLL; `audit_shell_state` sprawdza rejestrację DLL (`HKCU\Software\Classes\CLSID\{…}\InprocServer32`), a naprawa powłoki nie rejestruje już menu | czytanie + grep endpointów |
 | Z7-02 | 🔴 | „Windows Hello" to samo DPAPI — brak biometrii, hasło odzyskiwalne przez dowolny proces użytkownika | grep: 0 trafień API Hello |
 | Z7-03 | 🔴 | Bufor po `CryptUnprotectData` niezwolniony i niewyzerowany; hasło jako zwykły `String` | czytanie |
-| Z7-04 | 🔴 | DACL sync roota daje `Authenticated Users` GR/GW/GX, dziedziczenie włączone; wszedł ubocznie w `04a58e7` (commit o testach e2e), brak uzasadnienia | czytanie SDDL + `git log -S` |
+| Z7-04 | ✅ | DACL sync roota daje `Authenticated Users` GR/GW/GX, dziedziczenie włączone; wszedł ubocznie w `04a58e7` (commit o testach e2e), brak uzasadnienia — **NAPRAWIONE** `ea0afb6`: chroniony DACL tylko SY/BA/użytkownik, fallback icacls usuwa AU; wymaga testu na żywo (release) | czytanie SDDL + `git log -S` |
 | Z7-05 | 🔴 | Teardown po blokadzie detached; błędy dehydratacji i wyrejestrowania połykane | czytanie |
 | Z7-06 | 🔴 | UI i tick loop inaczej czytają `last_activity == 0`; praca w Eksploratorze nie dotyka licznika | czytanie + grep `touch` |
 | Z7-07 | 🔴 | Hydratacja bez providerów zwraca `STATUS_SUCCESS` z zerem bajtów zamiast błędu | czytanie |
@@ -277,13 +277,13 @@ i **Z11-05**.
 | Z7-11 | ⚠️ | Błędy `subst` rozpoznawane po tekście PL/EN — zależne od języka systemu | czytanie |
 | Z7-12 | ⚠️ | Ikona/etykieta dysku w rejestrze wbrew CLAUDE.md, a `is_healthy()` tego wymaga | czytanie + CLAUDE.md |
 | Z7-13 | ⚠️ | `require_session_no_touch` identyczne z `require_session` | czytanie + test |
-| Z7-14 | ⚠️ | Obserwator WTS ignoruje przełączenie użytkownika i rozłączenie RDP | czytanie |
+| Z7-14 | ✅ | Obserwator WTS ignoruje przełączenie użytkownika i rozłączenie RDP — **NAPRAWIONE** `ea0afb6`: blokada także przy CONSOLE/REMOTE_DISCONNECT i LOGOFF | czytanie |
 | Z7-15 | ⚠️ | `CLAUDE.md` wskazuje nieistniejący katalog `angeld/src/cfapi/` | glob: brak plików |
 | Z7-16 | ⚠️ | `.omnidrive_acl_probe` zostaje w sync roocie przy ubiciu procesu | czytanie |
 | Z7-17 | ⚠️ | Hartowanie ACL wyłączone w buildach debug | czytanie |
 | Z7-18 | ⚠️ | `evict_unpinned_hydrated_files` bez wywołujących — brak eksmisji cache'u | grep: 0 wywołujących |
 | Z8-01 | ✅ | Named Pipe z DACL `Everyone GR/GW`, zero weryfikacji wywołującego — 6 komend omija `acl.rs`. **NAPRAWIONE** `5d59278` (WP6.1): DACL na SID użytkownika + weryfikacja `explorer.exe` | czytanie SDDL + `[Files]` w `.iss` |
-| Z8-02 | 🔴 | `trusted = 1` na podstawie samego broadcastu UDP → plaintext chunków dla dowolnego hosta w LAN | czytanie + `db/device_identity.rs:237` |
+| Z8-02 | ✅ | `trusted = 1` na podstawie samego broadcastu UDP → plaintext chunków dla dowolnego hosta w LAN — **NAPRAWIONE** `f2ca5c5`: klucz peera z envelope VK, hello z dowodem HMAC, żądania podpisane, odpowiedź AES-GCM, tag zamiast `vault_id` w UDP | czytanie + `db/device_identity.rs:237` |
 | Z8-03 | ✅ | `PRAGMA foreign_keys = OFF` w transakcji to no-op → `DELETE FROM users` wywala graft o `user_sessions` — **NAPRAWIONE** `05135e1`: graft kasuje `user_sessions` i `invite_codes`, `defer_foreign_keys` zamiast no-opu | sonda SQLite (kopia + ROLLBACK) |
 | Z8-04 | ✅ | Graft nie kopiuje `pack_deks`; fallback bierze zły DEK dla każdego packa poza ostatnim i utrwala błąd — **NAPRAWIONE** `05135e1`: graft kopiuje `pack_deks`; test 12 MiB / 3 packi po graftcie bajt w bajt | grep + sonda obu zapytań |
 | Z8-05 | 🔴 | `CryptProtectData` bez entropii dla kluczy S3 — poświadczenia do bucketów bez hasła głównego | czytanie |
@@ -1752,7 +1752,7 @@ istnieje, zhydratowane pliki rosną na dysku bez ograniczenia aż do blokady ska
 | Z7-01 | ✅ | Menu kontekstowe Eksploratora nie wysyła `Authorization` — wszystkie 5 pozycji zwraca 401, po cichu — **NAPRAWIONE** `c8cb7d2`: wariant rejestrowy usunięty, zostaje DLL przez Named Pipe | czytanie + grep endpointów |
 | Z7-02 | 🔴 | „Windows Hello" to samo DPAPI — brak biometrii, hasło odzyskiwalne przez dowolny proces użytkownika | grep: 0 trafień API Hello |
 | Z7-03 | 🔴 | Bufor po `CryptUnprotectData` niezwolniony i niewyzerowany; hasło jako zwykły `String` | czytanie |
-| Z7-04 | 🔴 | DACL sync roota daje `Authenticated Users` GR/GW/GX, dziedziczenie włączone | czytanie SDDL + fallbacku icacls |
+| Z7-04 | ✅ | DACL sync roota daje `Authenticated Users` GR/GW/GX, dziedziczenie włączone — **NAPRAWIONE** `ea0afb6`: chroniony DACL tylko SY/BA/użytkownik, fallback icacls usuwa AU; wymaga testu na żywo (release) | czytanie SDDL + fallbacku icacls |
 | Z7-05 | 🔴 | Teardown po blokadzie jest detached, błędy dehydratacji i wyrejestrowania połykane | czytanie |
 | Z7-06 | 🔴 | `remaining_secs()` i `run_tick_loop()` inaczej czytają `last_activity == 0`; praca w Eksploratorze nie dotyka licznika | czytanie + grep `touch` |
 | Z7-07 | 🔴 | Hydratacja bez providerów zwraca `STATUS_SUCCESS` z zerem bajtów zamiast błędu | czytanie |
@@ -1762,7 +1762,7 @@ istnieje, zhydratowane pliki rosną na dysku bez ograniczenia aż do blokady ska
 | Z7-11 | ⚠️ | Obsługa błędów `subst` porównuje stringi po angielsku i polsku — zależna od języka systemu | czytanie |
 | Z7-12 | ⚠️ | Ikona/etykieta dysku w rejestrze wbrew CLAUDE.md, a `is_healthy()` tego **wymaga** | czytanie + CLAUDE.md |
 | Z7-13 | ⚠️ | `require_session_no_touch` identyczne z `require_session`; docstring opisuje nieistniejącą różnicę | czytanie + test |
-| Z7-14 | ⚠️ | Obserwator WTS ignoruje przełączenie użytkownika i rozłączenie RDP; `Drop` na `OnceLock` nigdy nie biegnie | czytanie |
+| Z7-14 | ✅ | Obserwator WTS ignoruje przełączenie użytkownika i rozłączenie RDP; `Drop` na `OnceLock` nigdy nie biegnie — **NAPRAWIONE** `ea0afb6`: blokada także przy CONSOLE/REMOTE_DISCONNECT i LOGOFF | czytanie |
 | Z7-15 | ⚠️ | `CLAUDE.md` wskazuje nieistniejący katalog `angeld/src/cfapi/` | glob: brak plików |
 | Z7-16 | ⚠️ | `assert_sync_root_writable` zostawia `.omnidrive_acl_probe` w sync roocie przy ubiciu procesu | czytanie |
 | Z7-17 | ⚠️ | Hartowanie ACL wyłączone w buildach debug — testy nigdy nie wchodzą na tę ścieżkę | czytanie |
@@ -2546,7 +2546,7 @@ co miały robić, a nie że po całej operacji urządzenie potrafi odczytać pli
 | ID | Waga | Rzecz | Potwierdzone jak |
 | --- | --- | --- | --- |
 | Z8-01 | ✅ | Named Pipe z DACL `Everyone GR/GW` i zerową weryfikacją wywołującego — dowolny lokalny proces wymusza hydratację i zmienia politykę ochrony pliku, omijając `acl.rs`. Instalator nie wgrywa DLL-a rozszerzenia, więc pipe stoi otwarty bez legalnego klienta. **NAPRAWIONE** `5d59278` (WP6.1): DACL zawężone do SID użytkownika procesu `angeld`, klient weryfikowany po pełnej ścieżce obrazu (`explorer.exe`), retry co 5 s przy błędzie tworzenia instancji | czytanie SDDL + `[Files]` w `installer/omnidrive.iss` |
-| Z8-02 | 🔴 | `note_peer_seen` ustawia `trusted = 1` na podstawie samego ogłoszenia UDP; `/peer/chunks/{hex}` autoryzuje po dwóch nagłówkach, które sami rozgłaszamy co 5 s → plaintext plików dla dowolnego hosta w LAN (przy odblokowanym Skarbcu) | czytanie + `db/device_identity.rs:237` (`trusted` = 1 na sztywno) |
+| Z8-02 | ✅ | `note_peer_seen` ustawia `trusted = 1` na podstawie samego ogłoszenia UDP; `/peer/chunks/{hex}` autoryzuje po dwóch nagłówkach, które sami rozgłaszamy co 5 s → plaintext plików dla dowolnego hosta w LAN (przy odblokowanym Skarbcu) — **NAPRAWIONE** `f2ca5c5`: klucz peera z envelope VK, hello z dowodem HMAC, żądania podpisane, odpowiedź AES-GCM, tag zamiast `vault_id` w UDP | czytanie + `db/device_identity.rs:237` (`trusted` = 1 na sztywno) |
 | Z8-03 | ✅ | `PRAGMA foreign_keys = OFF` wewnątrz `BEGIN IMMEDIATE` to no-op → `DELETE FROM users` wywala się o FK z `user_sessions` → cały graft `ROLLBACK`, join-existing niemożliwy na urządzeniu, które kiedykolwiek się odblokowało — **NAPRAWIONE** `05135e1`: graft kasuje `user_sessions` i `invite_codes`, `defer_foreign_keys` zamiast no-opu | sonda SQLite (fk=1 po OFF; DELETE FAIL na kopii bazy roboczej, 131 sesji) |
 | Z8-04 | ✅ | Graft nie kopiuje `pack_deks`; fallback `dek_for_pack` bierze DEK o najwyższym `key_version` dla inode'a, a packer mintuje DEK na chunk → po dołączeniu wszystkie packi poza ostatnim dostają zły klucz, a `set_pack_dek` utrwala błąd — **NAPRAWIONE** `05135e1`: graft kopiuje `pack_deks`; test 12 MiB / 3 packi po graftcie bajt w bajt | grep (0 trafień w `graft.rs`) + sonda odwzorowująca oba zapytania |
 | Z8-05 | 🔴 | `CryptProtectData` bez `pOptionalEntropy` dla kluczy S3 — poświadczenia do wszystkich bucketów odzyskiwalne przez dowolny proces użytkownika, bez hasła głównego | czytanie `onboarding.rs:1265-1288` |
