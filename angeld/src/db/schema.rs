@@ -781,6 +781,17 @@ pub async fn init_db(db_url: &str) -> Result<SqlitePool, sqlx::Error> {
     .execute(&pool)
     .await?;
 
+    for trigger in [
+        "CREATE TRIGGER IF NOT EXISTS shared_links_follow_inode AFTER DELETE ON inodes \
+         BEGIN DELETE FROM shared_links WHERE inode_id = OLD.id; END",
+        "CREATE TRIGGER IF NOT EXISTS shared_links_follow_revision AFTER DELETE ON file_revisions \
+         BEGIN DELETE FROM shared_links WHERE revision_id = OLD.revision_id; END",
+        "CREATE TRIGGER IF NOT EXISTS user_sessions_follow_device AFTER DELETE ON devices \
+         BEGIN DELETE FROM user_sessions WHERE device_id = OLD.device_id; END",
+    ] {
+        sqlx::query(trigger).execute(&pool).await?;
+    }
+
     Ok(pool)
 }
 
@@ -821,6 +832,40 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(deleted_at, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn links_and_sessions_disappear_with_what_they_point_at()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = init_db("sqlite::memory:").await?;
+        let inode = create_inode(&pool, None, "shared.txt", "FILE", 1).await?;
+        let revision =
+            create_file_revision(&pool, inode, 1, None, None, None, "local", None).await?;
+        sqlx::query(
+            "INSERT INTO shared_links (share_id, inode_id, revision_id, file_name, file_size, \
+             created_at) VALUES ('s1', ?, ?, 'shared.txt', 1, 0)",
+        )
+        .bind(inode)
+        .bind(revision)
+        .execute(&pool)
+        .await?;
+        create_user(&pool, "u1", "U", None, "local", None).await?;
+        create_device(&pool, "dev-1", "u1", "PC", &[1]).await?;
+        create_user_session(&pool, "tok", "u1", "dev-1", 3600).await?;
+
+        delete_inode_record(&pool, inode).await?;
+        sqlx::query("DELETE FROM devices WHERE device_id = 'dev-1'")
+            .execute(&pool)
+            .await?;
+
+        let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shared_links")
+            .fetch_one(&pool)
+            .await?;
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((links, sessions), (0, 0));
         Ok(())
     }
 }
