@@ -365,6 +365,11 @@ pub async fn graft_restored_metadata_snapshot(
     .await
     .unwrap_or_default();
 
+    let r_pack_deks = sqlx::query_as::<_, (String, i64)>("SELECT pack_id, dek_id FROM pack_deks")
+        .fetch_all(&restored_pool)
+        .await
+        .unwrap_or_default();
+
     let r_recovery_keys = sqlx::query_as::<_, RestoredRecoveryKey>(
         "SELECT id, vault_id, wrapped_vault_key, vk_generation, created_at, created_by, \
          revoked_at FROM vault_recovery_keys",
@@ -391,7 +396,7 @@ pub async fn graft_restored_metadata_snapshot(
         .await?;
 
     let apply_result = async {
-        sqlx::query("PRAGMA foreign_keys = OFF")
+        sqlx::query("PRAGMA defer_foreign_keys = ON")
             .execute(&mut *conn)
             .await?;
 
@@ -487,14 +492,15 @@ pub async fn graft_restored_metadata_snapshot(
             "DELETE FROM file_revisions",
             "DELETE FROM metadata_backups",
             "DELETE FROM sync_policies",
+            "DELETE FROM pack_deks",
+            "DELETE FROM dek_rewrap_queue",
             "DELETE FROM data_encryption_keys",
             "DELETE FROM vault_recovery_keys",
             "DELETE FROM inodes",
-            // v0.3.23: identity tables — wipe local migration phantoms before adopting
-            // the source vault's owner/devices/membership. Order matters w.r.t. FKs
-            // even with foreign_keys=OFF (vault_members.invited_by → users).
             "DELETE FROM vault_members",
             "DELETE FROM devices",
+            "DELETE FROM user_sessions",
+            "DELETE FROM invite_codes",
             "DELETE FROM users",
         ] {
             sqlx::query(statement).execute(&mut *conn).await?;
@@ -589,6 +595,14 @@ pub async fn graft_restored_metadata_snapshot(
             .bind(row.created_at)
             .execute(&mut *conn)
             .await?;
+        }
+
+        for (pack_id, dek_id) in &r_pack_deks {
+            sqlx::query("INSERT INTO pack_deks (pack_id, dek_id) VALUES (?, ?)")
+                .bind(pack_id)
+                .bind(dek_id)
+                .execute(&mut *conn)
+                .await?;
         }
 
         for row in &r_recovery_keys {
@@ -802,6 +816,22 @@ pub async fn graft_restored_metadata_snapshot(
         .fetch_all(&mut *conn)
         .await?;
 
+        let orphans = sqlx::query_as::<_, (String, Option<i64>)>(
+            "SELECT \"table\", rowid FROM pragma_foreign_key_check",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for (table, rowid) in &orphans {
+            let Some(rowid) = rowid else { continue };
+            tracing::warn!(
+                "[GRAFT] dropping orphaned {table} row {rowid} from the restored snapshot"
+            );
+            sqlx::query(&format!("DELETE FROM \"{table}\" WHERE rowid = ?"))
+                .bind(rowid)
+                .execute(&mut *conn)
+                .await?;
+        }
+
         let restored_inodes = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inodes")
             .fetch_one(&mut *conn)
             .await?;
@@ -809,10 +839,6 @@ pub async fn graft_restored_metadata_snapshot(
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM file_revisions")
                 .fetch_one(&mut *conn)
                 .await?;
-
-        sqlx::query("PRAGMA foreign_keys = ON")
-            .execute(&mut *conn)
-            .await?;
 
         Ok::<_, sqlx::Error>(VaultRestoreApplyReport {
             vault_id: remote_vault.vault_id,
@@ -823,19 +849,17 @@ pub async fn graft_restored_metadata_snapshot(
     }
     .await;
 
-    match apply_result {
-        Ok(report) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
-            Ok(report)
-        }
-        Err(err) => {
-            let _ = sqlx::query("PRAGMA foreign_keys = ON")
-                .execute(&mut *conn)
-                .await;
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(err)
-        }
+    let committed = match apply_result {
+        Ok(report) => sqlx::query("COMMIT")
+            .execute(&mut *conn)
+            .await
+            .map(|_| report),
+        Err(err) => Err(err),
+    };
+    if committed.is_err() {
+        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
     }
+    committed
 }
 
 /// Merge `devices` and `vault_members` from a snapshot DB into the live DB additively.
@@ -1333,6 +1357,143 @@ mod tests {
             source_dek_bytes,
             "grafted DEK must unwrap to the same plaintext (P1-001)"
         );
+
+        let _ = fs::remove_dir_all(&dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn graft_succeeds_on_a_fresh_device_that_already_holds_a_session_and_an_invite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::fs;
+        let dir = temp_test_dir("fresh-device");
+        fs::create_dir_all(&dir).await?;
+
+        let (_source_pool, snapshot_path, _evk, _safety, _inode, _dek, _vid) =
+            build_source_vault(&dir).await?;
+
+        let target_url = format!(
+            "sqlite://{}",
+            dir.join("target.db").to_string_lossy().replace('\\', "/")
+        );
+        let target_pool = init_db(&target_url).await?;
+        upsert_local_device_identity(&target_pool, "dev-dell", "Dell", "tok-secret").await?;
+        assert!(migrate_single_to_multi_user(&target_pool, "local-vault").await?);
+        let owner = list_users(&target_pool).await?.remove(0).user_id;
+        create_user_session(&target_pool, "tray-token", &owner, "dev-dell", 3600).await?;
+        create_invite_code(
+            &target_pool,
+            "code-1",
+            "local-vault",
+            &owner,
+            "member",
+            1,
+            None,
+        )
+        .await?;
+
+        graft_restored_metadata_snapshot(&target_pool, &snapshot_path).await?;
+
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions")
+            .fetch_one(&target_pool)
+            .await?;
+        let invites: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invite_codes")
+            .fetch_one(&target_pool)
+            .await?;
+        assert_eq!(
+            sessions, 0,
+            "sesje sprzed dolaczenia wskazuja na skasowanego uzytkownika"
+        );
+        assert_eq!(
+            invites, 0,
+            "zaproszenia sprzed dolaczenia wskazuja na skasowanego uzytkownika"
+        );
+
+        let _ = fs::remove_dir_all(&dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn graft_drops_orphaned_rows_carried_by_the_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::fs;
+        let dir = temp_test_dir("orphans");
+        fs::create_dir_all(&dir).await?;
+
+        let (source_pool, _first_snapshot, _evk, _safety, file_inode, _dek, _vid) =
+            build_source_vault(&dir).await?;
+        let mut raw = source_pool.acquire().await?;
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *raw)
+            .await?;
+        sqlx::query(
+            "INSERT INTO smart_sync_state (inode_id, revision_id, pin_state, hydration_state) \
+             VALUES (9999, 9999, 0, 0)",
+        )
+        .execute(&mut *raw)
+        .await?;
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *raw)
+            .await?;
+        drop(raw);
+        let snapshot_path = dir.join("orphan-snapshot.db");
+        crate::disaster_recovery::create_metadata_snapshot(&source_pool, &snapshot_path).await?;
+
+        let target_url = format!(
+            "sqlite://{}",
+            dir.join("target.db").to_string_lossy().replace('\\', "/")
+        );
+        let target_pool = init_db(&target_url).await?;
+
+        graft_restored_metadata_snapshot(&target_pool, &snapshot_path).await?;
+
+        let orphans: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM smart_sync_state WHERE inode_id = 9999")
+                .fetch_one(&target_pool)
+                .await?;
+        let inode_kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inodes WHERE id = ?")
+            .bind(file_inode)
+            .fetch_one(&target_pool)
+            .await?;
+        assert_eq!(orphans, 0);
+        assert_eq!(inode_kept, 1);
+
+        let _ = fs::remove_dir_all(&dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn graft_accepts_a_file_moved_into_a_directory_created_after_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::fs;
+        let dir = temp_test_dir("moved-file");
+        fs::create_dir_all(&dir).await?;
+
+        let (source_pool, _first_snapshot, _evk, _safety, file_inode, _dek, _vid) =
+            build_source_vault(&dir).await?;
+        let later_dir = create_inode(&source_pool, None, "later", "DIR", 0).await?;
+        assert!(later_dir > file_inode);
+        sqlx::query("UPDATE inodes SET parent_id = ? WHERE id = ?")
+            .bind(later_dir)
+            .bind(file_inode)
+            .execute(&source_pool)
+            .await?;
+        let snapshot_path = dir.join("moved-snapshot.db");
+        crate::disaster_recovery::create_metadata_snapshot(&source_pool, &snapshot_path).await?;
+
+        let target_url = format!(
+            "sqlite://{}",
+            dir.join("target.db").to_string_lossy().replace('\\', "/")
+        );
+        let target_pool = init_db(&target_url).await?;
+
+        graft_restored_metadata_snapshot(&target_pool, &snapshot_path).await?;
+
+        let parent: Option<i64> = sqlx::query_scalar("SELECT parent_id FROM inodes WHERE id = ?")
+            .bind(file_inode)
+            .fetch_one(&target_pool)
+            .await?;
+        assert_eq!(parent, Some(later_dir));
 
         let _ = fs::remove_dir_all(&dir).await;
         Ok(())

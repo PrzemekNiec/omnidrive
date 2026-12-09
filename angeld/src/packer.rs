@@ -858,6 +858,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_pack_of_a_multi_chunk_file_stays_readable_after_graft()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("graft").await?;
+        let spool_dir = root.join("spool");
+        let source_file = root.join("big.bin");
+        let payload: Vec<u8> = (0..DEFAULT_CHUNK_SIZE * 3)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        fs::create_dir_all(&spool_dir).await?;
+        fs::write(&source_file, &payload).await?;
+
+        let sqlite_url = |name: &str| {
+            format!(
+                "sqlite://{}",
+                root.join(name).to_string_lossy().replace('\\', "/")
+            )
+        };
+        let source_pool = db::init_db(&sqlite_url("source.db")).await?;
+        let source_keys = VaultKeyStore::new();
+        source_keys.unlock(&source_pool, "test-pass").await?;
+        let packer = Packer::new(
+            source_pool.clone(),
+            source_keys,
+            PackerConfig::new(&spool_dir),
+        )?;
+        let inode =
+            db::create_inode(&source_pool, None, "big.bin", "FILE", payload.len() as i64).await?;
+        let packed = packer.pack_file(inode, &source_file).await?;
+        assert_eq!(packed.pack_ids.len(), 3, "12 MiB = trzy packi");
+
+        let snapshot = root.join("snapshot.db");
+        crate::disaster_recovery::create_metadata_snapshot(&source_pool, &snapshot).await?;
+
+        let target_pool = db::init_db(&sqlite_url("target.db")).await?;
+        VaultKeyStore::new()
+            .unlock(&target_pool, "test-pass")
+            .await?;
+        db::graft_restored_metadata_snapshot(&target_pool, &snapshot).await?;
+
+        let joined = VaultKeyStore::new();
+        joined.unlock(&target_pool, "test-pass").await?;
+        let mut restored = Vec::new();
+        for pack_id in &packed.pack_ids {
+            restored.extend(read_back_chunk(&target_pool, &joined, &spool_dir, pack_id).await?);
+        }
+        assert!(
+            restored == payload,
+            "plik po graftcie musi wrocic bajt w bajt"
+        );
+
+        let _ = fs::remove_dir_all(&root).await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn splits_into_default_4mb_chunks() -> Result<(), Box<dyn std::error::Error>> {
         let test_root = env::temp_dir().join(format!(
             "omnidrive-packer-test-{}",

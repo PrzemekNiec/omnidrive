@@ -175,6 +175,13 @@ pub async fn get_wrapped_dek_by_id(
     .await
 }
 
+pub async fn count_wrapped_deks(pool: &SqlitePool, inode_id: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM data_encryption_keys WHERE inode_id = ?")
+        .bind(inode_id)
+        .fetch_one(pool)
+        .await
+}
+
 /// Next free `key_version` for an inode. `data_encryption_keys` enforces
 /// `UNIQUE(inode_id, key_version)` and that constraint cannot be dropped under the
 /// additive-migration model, so one inode creating several pack DEKs must count up.

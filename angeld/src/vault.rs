@@ -505,6 +505,11 @@ impl VaultKeyStore {
                 .ok_or(VaultError::InvalidConfig(
                     "pack has no referencing revision",
                 ))?;
+        if db::count_wrapped_deks(pool, inode_id).await? > 1 {
+            return Err(VaultError::InvalidConfig(
+                "unbound pack belongs to an inode with several DEKs",
+            ));
+        }
         let record =
             db::get_wrapped_dek(pool, inode_id)
                 .await?
@@ -1099,6 +1104,27 @@ mod tests {
         assert!(first.initialized);
         assert!(!second.initialized);
         assert_eq!(store_a.require_key().await?, store_b.require_key().await?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dek_for_pack_refuses_to_guess_when_the_inode_owns_several_deks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = db::init_db("sqlite::memory:").await?;
+        let store = VaultKeyStore::new();
+        store.unlock(&pool, "1234").await?;
+
+        let inode = db::create_inode(&pool, None, "multi.bin", "FILE", 2).await?;
+        store.create_pack_dek(&pool, inode).await?;
+        store.create_pack_dek(&pool, inode).await?;
+        let revision =
+            db::create_file_revision(&pool, inode, 2, None, None, None, "local", None).await?;
+        db::register_chunk(&pool, revision, &[7u8; 32], 0, 2).await?;
+        db::link_chunk_to_pack(&pool, &[7u8; 32], "unbound-pack", 0, 64).await?;
+
+        assert!(store.dek_for_pack(&pool, "unbound-pack").await.is_err());
+        assert_eq!(db::get_pack_dek_id(&pool, "unbound-pack").await?, None);
 
         Ok(())
     }
