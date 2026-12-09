@@ -3,13 +3,19 @@ use crate::db;
 use crate::device_identity::LocalDeviceIdentity;
 use crate::diagnostics::{self, WorkerKind, WorkerStatus};
 use crate::downloader::Downloader;
+use crate::vault::VaultKeyStore;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
+use hkdf::Hkdf;
+use hkdf::hmac::{Hmac, Mac};
+use omnidrive_core::crypto::{KeyBytes, decrypt_secret, encrypt_secret};
+use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use sqlx::SqlitePool;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -20,12 +26,17 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing::{debug, info, warn};
 
 const PEER_CALLER_DEVICE_HEADER: &str = "x-omnidrive-caller-device";
-const PEER_VAULT_ID_HEADER: &str = "x-omnidrive-vault-id";
+const PEER_TIMESTAMP_HEADER: &str = "x-omnidrive-peer-ts";
+const PEER_AUTH_HEADER: &str = "x-omnidrive-peer-auth";
+const PEER_KEY_INFO: &[u8] = b"omnidrive/peer/v1";
+const PEER_REQUEST_MAX_SKEW_MS: i64 = 120_000;
+const PEER_NONCE_MAX_LEN: usize = 128;
+
 #[derive(Clone)]
 pub struct PeerClient {
     pool: SqlitePool,
     caller_device_id: String,
-    local_vault_id: String,
+    vault_keys: VaultKeyStore,
     http: Client,
 }
 
@@ -33,6 +44,7 @@ pub struct PeerClient {
 pub struct PeerService {
     pool: SqlitePool,
     downloader: Arc<Downloader>,
+    vault_keys: VaultKeyStore,
     local_device: LocalDeviceIdentity,
     local_vault_id: String,
     peer_port: u16,
@@ -44,8 +56,8 @@ pub struct PeerService {
 struct PeerServiceState {
     pool: SqlitePool,
     downloader: Arc<Downloader>,
+    vault_keys: VaultKeyStore,
     local_device: LocalDeviceIdentity,
-    local_vault_id: String,
 }
 
 #[derive(Debug)]
@@ -97,7 +109,7 @@ impl From<serde_json::Error> for PeerError {
 struct PeerAnnouncement {
     device_id: String,
     device_name: String,
-    vault_id: String,
+    vault_tag: String,
     peer_port: u16,
 }
 
@@ -105,7 +117,7 @@ struct PeerAnnouncement {
 struct PeerHelloResponse {
     device_id: String,
     device_name: String,
-    vault_id: String,
+    proof: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -147,19 +159,19 @@ pub struct ConflictSummary {
 
 #[derive(Deserialize)]
 struct HelloQuery {
-    vault_id: String,
+    nonce: String,
 }
 
 impl PeerClient {
     pub fn new(
         pool: SqlitePool,
         caller_device_id: String,
-        local_vault_id: String,
+        vault_keys: VaultKeyStore,
     ) -> Result<Self, PeerError> {
         Ok(Self {
             pool,
             caller_device_id,
-            local_vault_id,
+            vault_keys,
             http: Client::builder()
                 .timeout(Duration::from_millis(900))
                 .build()
@@ -172,6 +184,9 @@ impl PeerClient {
         if peers.is_empty() {
             return Ok(None);
         }
+        let Some(key) = peer_key(&self.vault_keys).await else {
+            return Ok(None);
+        };
 
         let config = AppConfig::from_env();
         peers.sort_by_key(|peer| {
@@ -204,19 +219,34 @@ impl PeerClient {
                 "{}/peer/chunks/{chunk_hex}",
                 peer.peer_api_base.trim_end_matches('/')
             );
+            let timestamp = current_time_ms().to_string();
+            let auth = chunk_request_tag(&key, &self.caller_device_id, &chunk_hex, &timestamp);
             let response = self
                 .http
                 .get(&url)
                 .header(PEER_CALLER_DEVICE_HEADER, &self.caller_device_id)
-                .header(PEER_VAULT_ID_HEADER, &self.local_vault_id)
+                .header(PEER_TIMESTAMP_HEADER, &timestamp)
+                .header(PEER_AUTH_HEADER, auth)
                 .send()
                 .await;
 
             match response {
                 Ok(response) if response.status().is_success() => {
-                    db::update_peer_error(&self.pool, &peer.peer_id, None).await?;
-                    let bytes = response.bytes().await?;
-                    return Ok(Some(bytes.to_vec()));
+                    let sealed = response.bytes().await?;
+                    match decrypt_secret(&key, &sealed, chunk_id) {
+                        Ok(plaintext) => {
+                            db::update_peer_error(&self.pool, &peer.peer_id, None).await?;
+                            return Ok(Some(plaintext));
+                        }
+                        Err(_) => {
+                            db::update_peer_error(
+                                &self.pool,
+                                &peer.peer_id,
+                                Some("peer response failed authentication"),
+                            )
+                            .await?;
+                        }
+                    }
                 }
                 Ok(response) if response.status() == StatusCode::NOT_FOUND => continue,
                 Ok(response) => {
@@ -235,9 +265,11 @@ impl PeerClient {
 }
 
 impl PeerService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pool: SqlitePool,
         downloader: Arc<Downloader>,
+        vault_keys: VaultKeyStore,
         local_device: LocalDeviceIdentity,
         local_vault_id: String,
         peer_port: u16,
@@ -247,6 +279,7 @@ impl PeerService {
         Self {
             pool,
             downloader,
+            vault_keys,
             local_device,
             local_vault_id,
             peer_port,
@@ -263,8 +296,8 @@ impl PeerService {
         let server_state = PeerServiceState {
             pool: self.pool.clone(),
             downloader: self.downloader.clone(),
+            vault_keys: self.vault_keys.clone(),
             local_device: self.local_device.clone(),
-            local_vault_id: self.local_vault_id.clone(),
         };
         let app = Router::new()
             .route("/peer/hello", get(get_peer_hello))
@@ -304,11 +337,14 @@ impl PeerService {
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
+                    let Some(key) = peer_key(&self.vault_keys).await else {
+                        continue;
+                    };
                     diagnostics::set_worker_status(WorkerKind::Peer, WorkerStatus::Active);
                     let announcement = PeerAnnouncement {
                         device_id: self.local_device.device_id.clone(),
                         device_name: self.local_device.device_name.clone(),
-                        vault_id: self.local_vault_id.clone(),
+                        vault_tag: peer_tag(&key, "announce", &[self.local_vault_id.as_bytes()]),
                         peer_port: self.peer_port,
                     };
                     let payload = serde_json::to_vec(&announcement)?;
@@ -325,7 +361,15 @@ impl PeerService {
                     if announcement.device_id == self.local_device.device_id {
                         continue;
                     }
-                    if announcement.vault_id != self.local_vault_id {
+                    let Some(key) = peer_key(&self.vault_keys).await else {
+                        continue;
+                    };
+                    if !peer_tag_matches(
+                        &key,
+                        "announce",
+                        &[self.local_vault_id.as_bytes()],
+                        &announcement.vault_tag,
+                    ) {
                         continue;
                     }
 
@@ -334,12 +378,13 @@ impl PeerService {
                         &self.pool,
                         &announcement.device_id,
                         &announcement.device_name,
-                        &announcement.vault_id,
+                        &self.local_vault_id,
                         &peer_api_base,
                     ).await?;
 
                     if let Err(err) = handshake_peer(
                         &self.pool,
+                        &key,
                         &self.local_vault_id,
                         &announcement.device_id,
                         &peer_api_base,
@@ -409,6 +454,7 @@ pub async fn snapshot_multi_device(
 
 async fn handshake_peer(
     pool: &SqlitePool,
+    key: &KeyBytes,
     vault_id: &str,
     expected_peer_id: &str,
     peer_api_base: &str,
@@ -416,10 +462,12 @@ async fn handshake_peer(
     let http = Client::builder()
         .timeout(Duration::from_millis(900))
         .build()?;
+    let mut nonce_bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = encode_hex(&nonce_bytes);
     let url = format!(
-        "{}/peer/hello?vault_id={}",
-        peer_api_base.trim_end_matches('/'),
-        vault_id
+        "{}/peer/hello?nonce={nonce}",
+        peer_api_base.trim_end_matches('/')
     );
     let response = http.get(url).send().await?;
     if !response.status().is_success() {
@@ -428,8 +476,15 @@ async fn handshake_peer(
     }
 
     let hello = response.json::<PeerHelloResponse>().await?;
-    if hello.device_id != expected_peer_id || hello.vault_id != vault_id {
-        db::update_peer_error(pool, expected_peer_id, Some("hello identity mismatch")).await?;
+    if hello.device_id != expected_peer_id
+        || !peer_tag_matches(
+            key,
+            "hello",
+            &[nonce.as_bytes(), hello.device_id.as_bytes()],
+            &hello.proof,
+        )
+    {
+        db::update_peer_error(pool, expected_peer_id, Some("hello proof rejected")).await?;
         return Ok(());
     }
 
@@ -437,7 +492,7 @@ async fn handshake_peer(
         pool,
         &hello.device_id,
         &hello.device_name,
-        &hello.vault_id,
+        vault_id,
         peer_api_base,
         None,
     )
@@ -450,16 +505,25 @@ async fn get_peer_hello(
     State(state): State<PeerServiceState>,
     Query(query): Query<HelloQuery>,
 ) -> impl IntoResponse {
-    if query.vault_id != state.local_vault_id {
-        return StatusCode::FORBIDDEN.into_response();
+    if query.nonce.is_empty() || query.nonce.len() > PEER_NONCE_MAX_LEN {
+        return StatusCode::BAD_REQUEST.into_response();
     }
+    let Some(key) = peer_key(&state.vault_keys).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let device_id = state.local_device.device_id.clone();
+    let proof = peer_tag(
+        &key,
+        "hello",
+        &[query.nonce.as_bytes(), device_id.as_bytes()],
+    );
 
     (
         StatusCode::OK,
         Json(PeerHelloResponse {
-            device_id: state.local_device.device_id.clone(),
+            device_id,
             device_name: state.local_device.device_name.clone(),
-            vault_id: state.local_vault_id.clone(),
+            proof,
         }),
     )
         .into_response()
@@ -470,29 +534,16 @@ async fn get_peer_chunk(
     Path(chunk_hex): Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let Some(caller_device_id) = headers
-        .get(PEER_CALLER_DEVICE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let Some(key) = peer_key(&state.vault_keys).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let caller_device_id =
+        match authorize_chunk_request(&key, &headers, &chunk_hex, current_time_ms()) {
+            Ok(caller) => caller,
+            Err(status) => return status.into_response(),
+        };
 
-    let Some(vault_id) = headers
-        .get(PEER_VAULT_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-
-    if vault_id != state.local_vault_id {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-
-    match db::get_trusted_peer_by_id(&state.pool, caller_device_id).await {
+    match db::get_trusted_peer_by_id(&state.pool, &caller_device_id).await {
         Ok(Some(peer)) if peer.trusted != 0 => {}
         Ok(_) => return StatusCode::FORBIDDEN.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -503,13 +554,92 @@ async fn get_peer_chunk(
     };
 
     match state.downloader.read_plaintext_chunk_by_id(&chunk_id).await {
-        Ok(Some(bytes)) => (StatusCode::OK, bytes).into_response(),
+        Ok(Some(bytes)) => match encrypt_secret(&key, &bytes, &chunk_id) {
+            Ok(sealed) => (StatusCode::OK, sealed).into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => {
             warn!("peer chunk request failed for {}: {}", chunk_hex, err);
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+fn authorize_chunk_request(
+    key: &KeyBytes,
+    headers: &HeaderMap,
+    chunk_hex: &str,
+    now_ms: i64,
+) -> Result<String, StatusCode> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or(StatusCode::UNAUTHORIZED)
+    };
+    let caller = header(PEER_CALLER_DEVICE_HEADER)?;
+    let timestamp = header(PEER_TIMESTAMP_HEADER)?;
+    let auth = header(PEER_AUTH_HEADER)?;
+
+    let sent_at: i64 = timestamp.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
+    if (now_ms - sent_at).abs() > PEER_REQUEST_MAX_SKEW_MS {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let fields = [
+        caller.as_bytes(),
+        chunk_hex.as_bytes(),
+        timestamp.as_bytes(),
+    ];
+    if !peer_tag_matches(key, "chunk", &fields, auth) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(caller.to_string())
+}
+
+/// Shared only by devices that unwrapped this vault's envelope key, so revocation
+/// (which rotates that key) also cuts the revoked device out of the LAN mesh.
+async fn peer_key(vault_keys: &VaultKeyStore) -> Option<KeyBytes> {
+    let envelope = vault_keys.require_envelope_key().await.ok()?;
+    let mut key = [0u8; 32];
+    Hkdf::<Sha256>::new(None, &envelope)
+        .expand(PEER_KEY_INFO, &mut key)
+        .ok()?;
+    Some(key.into())
+}
+
+fn peer_mac(key: &KeyBytes, label: &str, fields: &[&[u8]]) -> Hmac<Sha256> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(label.as_bytes());
+    for field in fields {
+        mac.update(&(field.len() as u64).to_be_bytes());
+        mac.update(field);
+    }
+    mac
+}
+
+fn peer_tag(key: &KeyBytes, label: &str, fields: &[&[u8]]) -> String {
+    encode_hex(&peer_mac(key, label, fields).finalize().into_bytes())
+}
+
+fn peer_tag_matches(key: &KeyBytes, label: &str, fields: &[&[u8]], tag_hex: &str) -> bool {
+    decode_hex(tag_hex)
+        .map(|tag| peer_mac(key, label, fields).verify_slice(&tag).is_ok())
+        .unwrap_or(false)
+}
+
+fn chunk_request_tag(key: &KeyBytes, caller: &str, chunk_hex: &str, timestamp: &str) -> String {
+    peer_tag(
+        key,
+        "chunk",
+        &[
+            caller.as_bytes(),
+            chunk_hex.as_bytes(),
+            timestamp.as_bytes(),
+        ],
+    )
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -587,6 +717,94 @@ mod tests {
     #[tokio::test]
     async fn peer_client_new_succeeds() {
         let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
-        assert!(PeerClient::new(pool, "dev".into(), "v1".into()).is_ok());
+        assert!(PeerClient::new(pool, "dev".into(), VaultKeyStore::new()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn peer_key_exists_only_for_holders_of_the_vault_key() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let lenovo = VaultKeyStore::new();
+        lenovo.unlock(&pool, "pass").await.unwrap();
+        let dell = VaultKeyStore::new();
+        dell.unlock(&pool, "pass").await.unwrap();
+
+        let lenovo_key = peer_key(&lenovo)
+            .await
+            .expect("unlocked vault has a peer key");
+        assert_eq!(peer_key(&dell).await.as_deref(), Some(&*lenovo_key));
+        assert!(peer_key(&VaultKeyStore::new()).await.is_none());
+    }
+
+    fn signed_headers(key: &KeyBytes, caller: &str, chunk_hex: &str, ts: i64) -> HeaderMap {
+        let ts = ts.to_string();
+        let mut headers = HeaderMap::new();
+        headers.insert(PEER_CALLER_DEVICE_HEADER, caller.parse().unwrap());
+        headers.insert(PEER_TIMESTAMP_HEADER, ts.parse().unwrap());
+        headers.insert(
+            PEER_AUTH_HEADER,
+            chunk_request_tag(key, caller, chunk_hex, &ts)
+                .parse()
+                .unwrap(),
+        );
+        headers
+    }
+
+    #[test]
+    fn chunk_request_needs_a_fresh_tag_from_the_vault_key() {
+        let key: KeyBytes = [7u8; 32].into();
+        let stranger: KeyBytes = [8u8; 32].into();
+        let now = 1_000_000_000;
+
+        let headers = signed_headers(&key, "dev-dell", "abcd", now);
+        assert_eq!(
+            authorize_chunk_request(&key, &headers, "abcd", now),
+            Ok("dev-dell".to_string())
+        );
+        assert_eq!(
+            authorize_chunk_request(&key, &headers, "ffff", now),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            authorize_chunk_request(&key, &headers, "abcd", now + PEER_REQUEST_MAX_SKEW_MS + 1),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        let forged = signed_headers(&stranger, "dev-dell", "abcd", now);
+        assert_eq!(
+            authorize_chunk_request(&key, &forged, "abcd", now),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        let mut unsigned = HeaderMap::new();
+        unsigned.insert(PEER_CALLER_DEVICE_HEADER, "dev-dell".parse().unwrap());
+        assert_eq!(
+            authorize_chunk_request(&key, &unsigned, "abcd", now),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+    }
+
+    #[test]
+    fn announcement_tag_reveals_nothing_and_matches_only_the_same_vault() {
+        let key: KeyBytes = [7u8; 32].into();
+        let tag = peer_tag(&key, "announce", &[b"vault-a"]);
+        assert!(!tag.contains("vault-a"));
+        assert!(peer_tag_matches(&key, "announce", &[b"vault-a"], &tag));
+        assert!(!peer_tag_matches(&key, "announce", &[b"vault-b"], &tag));
+        assert!(!peer_tag_matches(
+            &[9u8; 32].into(),
+            "announce",
+            &[b"vault-a"],
+            &tag
+        ));
+    }
+
+    #[test]
+    fn sealed_chunk_opens_only_for_the_requested_chunk_id() {
+        let key: KeyBytes = [7u8; 32].into();
+        let sealed = encrypt_secret(&key, b"plaintext chunk", b"chunk-1").unwrap();
+        assert!(!sealed.windows(9).any(|w| w == b"plaintext"));
+        assert_eq!(
+            decrypt_secret(&key, &sealed, b"chunk-1").unwrap(),
+            b"plaintext chunk"
+        );
+        assert!(decrypt_secret(&key, &sealed, b"chunk-2").is_err());
     }
 }

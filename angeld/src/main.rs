@@ -527,7 +527,7 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         .set_peer_client(PeerClient::new(
             pool.clone(),
             local_device.device_id.clone(),
-            local_vault_id.clone(),
+            vault_keys.clone(),
         )?)
         .await;
     if !no_sync {
@@ -614,6 +614,7 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let peer_service = PeerService::new(
         pool.clone(),
         downloader.clone(),
+        vault_keys.clone(),
         local_device.clone(),
         local_vault_id.clone(),
         app_config.peer_port,

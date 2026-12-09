@@ -234,15 +234,11 @@ pub async fn note_peer_seen(
             ?,
             ?,
             ?,
-            1,
+            0,
             CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER),
             NULL
         )
         ON CONFLICT(peer_id) DO UPDATE SET
-            device_name = excluded.device_name,
-            vault_id = excluded.vault_id,
-            peer_api_base = excluded.peer_api_base,
-            trusted = 1,
             last_seen_at = excluded.last_seen_at
         "#,
     )
@@ -352,5 +348,28 @@ mod tests {
             device.kyber_public_key.as_deref(),
             Some(kyber_pub.as_slice())
         );
+    }
+
+    #[tokio::test]
+    async fn an_announcement_alone_neither_trusts_nor_redirects_a_peer() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+
+        note_peer_seen(&pool, "dev-x", "X", "vault", "http://10.0.0.9:1")
+            .await
+            .unwrap();
+        assert!(list_trusted_peers(&pool).await.unwrap().is_empty());
+
+        upsert_trusted_peer(&pool, "dev-x", "X", "vault", "http://10.0.0.2:1", None)
+            .await
+            .unwrap();
+        note_peer_seen(&pool, "dev-x", "X", "vault", "http://10.0.0.66:1")
+            .await
+            .unwrap();
+        let peer = get_trusted_peer_by_id(&pool, "dev-x")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer.trusted, 1);
+        assert_eq!(peer.peer_api_base, "http://10.0.0.2:1");
     }
 }
