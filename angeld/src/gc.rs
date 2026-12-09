@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::fs;
 use tokio::time::{sleep, timeout};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 pub struct GcWorker {
     pool: SqlitePool,
@@ -109,21 +109,30 @@ impl GcWorker {
     pub async fn run(self) -> Result<(), GcError> {
         diagnostics::set_worker_status(WorkerKind::Gc, WorkerStatus::Idle);
         loop {
-            let orphaned = db::get_orphaned_pack_ids(&self.pool, self.batch_size).await?;
-            if orphaned.is_empty() {
-                diagnostics::set_worker_status(WorkerKind::Gc, WorkerStatus::Idle);
-                sleep(self.poll_interval).await;
-                continue;
-            }
-
-            diagnostics::set_worker_status(WorkerKind::Gc, WorkerStatus::Active);
-            for pack_id in orphaned {
-                if let Err(err) = self.collect_pack(&pack_id).await {
-                    warn!("gc failed for orphaned pack {}: {}", pack_id, err);
-                    sleep(self.retry_delay).await;
-                }
+            if let Err(err) = self.run_iteration().await {
+                error!("gc worker iteration failed: {err}");
+                diagnostics::set_worker_status(WorkerKind::Gc, WorkerStatus::Error);
+                sleep(self.retry_delay).await;
             }
         }
+    }
+
+    async fn run_iteration(&self) -> Result<(), GcError> {
+        let orphaned = db::get_orphaned_pack_ids(&self.pool, self.batch_size).await?;
+        if orphaned.is_empty() {
+            diagnostics::set_worker_status(WorkerKind::Gc, WorkerStatus::Idle);
+            sleep(self.poll_interval).await;
+            return Ok(());
+        }
+
+        diagnostics::set_worker_status(WorkerKind::Gc, WorkerStatus::Active);
+        for pack_id in orphaned {
+            if let Err(err) = self.collect_pack(&pack_id).await {
+                warn!("gc failed for orphaned pack {}: {}", pack_id, err);
+                sleep(self.retry_delay).await;
+            }
+        }
+        Ok(())
     }
 
     async fn collect_pack(&self, pack_id: &str) -> Result<(), GcError> {
@@ -303,4 +312,35 @@ fn format_error_details(err: &impl std::error::Error) -> String {
         current = source.source();
     }
     details.join(" | ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_error_does_not_kill_the_worker_and_is_reported() {
+        let diagnostics = diagnostics::init_global_diagnostics();
+        let pool = db::init_db("sqlite::memory:").await.unwrap();
+        sqlx::query("DROP TABLE chunk_refs")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let worker = GcWorker {
+            pool,
+            providers: HashMap::new(),
+            spool_dir: env::temp_dir(),
+            poll_interval: Duration::from_millis(10),
+            provider_timeout: Duration::from_millis(10),
+            retry_delay: Duration::from_millis(10),
+            batch_size: 1,
+        };
+
+        let handle = tokio::spawn(worker.run());
+        sleep(Duration::from_millis(200)).await;
+
+        assert!(!handle.is_finished(), "worker died on a SQLite error");
+        assert_eq!(diagnostics.snapshot().gc, WorkerStatus::Error);
+        handle.abort();
+    }
 }

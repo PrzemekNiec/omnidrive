@@ -23,6 +23,7 @@ pub enum WorkerStatus {
     Idle = 1,
     Active = 2,
     NotStarted = 3,
+    Error = 4,
 }
 
 impl WorkerStatus {
@@ -32,6 +33,7 @@ impl WorkerStatus {
             Self::Idle => "idle",
             Self::Active => "active",
             Self::NotStarted => "not_started",
+            Self::Error => "error",
         }
     }
 }
@@ -141,6 +143,7 @@ fn load_status(slot: &AtomicU8) -> WorkerStatus {
         1 => WorkerStatus::Idle,
         2 => WorkerStatus::Active,
         3 => WorkerStatus::NotStarted,
+        4 => WorkerStatus::Error,
         _ => WorkerStatus::Starting,
     }
 }

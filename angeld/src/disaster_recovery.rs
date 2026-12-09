@@ -1670,6 +1670,7 @@ pub(crate) fn upload_error_is_access_denied(err: &UploaderError) -> bool {
                 || lower.contains("401")
                 || lower.contains("unauthorized")
         }
+        UploaderError::Rejected { status, .. } => matches!(status, 401 | 403),
         _ => false,
     }
 }

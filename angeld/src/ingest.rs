@@ -218,35 +218,44 @@ impl IngestWorker {
         diagnostics::set_worker_status(WorkerKind::Ingest, WorkerStatus::Idle);
 
         loop {
-            let job_row = db::get_next_pending_ingest_job(&self.pool).await?;
-
-            let Some(row) = job_row else {
-                diagnostics::set_worker_status(WorkerKind::Ingest, WorkerStatus::Idle);
+            if let Err(err) = self.run_iteration().await {
+                error!("Ingest worker iteration failed: {err}");
+                diagnostics::set_worker_status(WorkerKind::Ingest, WorkerStatus::Error);
                 sleep(self.poll_interval).await;
-                continue;
-            };
-
-            let Some(job) = IngestJob::from_row(&row) else {
-                error!(
-                    "ingest: job {} has unrecognized state '{}', skipping",
-                    row.id, row.state
-                );
-                db::fail_ingest_job(&self.pool, row.id, "unrecognized state").await?;
-                continue;
-            };
-
-            diagnostics::set_worker_status(WorkerKind::Ingest, WorkerStatus::Active);
-            info!(
-                "ingest: processing job {} — {} ({} bytes)",
-                job.id, job.file_path, job.file_size
-            );
-
-            if let Err(err) = self.process_job(&job).await {
-                error!("ingest: job {} failed — {}", job.id, err);
-                let msg = format!("{err}");
-                let _ = db::fail_ingest_job(&self.pool, job.id, &msg).await;
             }
         }
+    }
+
+    async fn run_iteration(&self) -> Result<(), IngestError> {
+        let job_row = db::get_next_pending_ingest_job(&self.pool).await?;
+
+        let Some(row) = job_row else {
+            diagnostics::set_worker_status(WorkerKind::Ingest, WorkerStatus::Idle);
+            sleep(self.poll_interval).await;
+            return Ok(());
+        };
+
+        let Some(job) = IngestJob::from_row(&row) else {
+            error!(
+                "ingest: job {} has unrecognized state '{}', skipping",
+                row.id, row.state
+            );
+            db::fail_ingest_job(&self.pool, row.id, "unrecognized state").await?;
+            return Ok(());
+        };
+
+        diagnostics::set_worker_status(WorkerKind::Ingest, WorkerStatus::Active);
+        info!(
+            "ingest: processing job {} — {} ({} bytes)",
+            job.id, job.file_path, job.file_size
+        );
+
+        if let Err(err) = self.process_job(&job).await {
+            error!("ingest: job {} failed — {}", job.id, err);
+            let msg = format!("{err}");
+            let _ = db::fail_ingest_job(&self.pool, job.id, &msg).await;
+        }
+        Ok(())
     }
 
     /// Drive a single job through PENDING → CHUNKING → UPLOADING → GHOSTED.

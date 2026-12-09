@@ -108,7 +108,12 @@ pub async fn clear_cloud_suspension(pool: &SqlitePool) -> Result<(), CloudGuardE
 }
 
 pub async fn set_cloud_suspension(pool: &SqlitePool, reason: &str) -> Result<(), CloudGuardError> {
-    db::set_system_config_value(pool, SYSTEM_CONFIG_CLOUD_SUSPENDED, "1").await?;
+    db::set_system_config_value(
+        pool,
+        SYSTEM_CONFIG_CLOUD_SUSPENDED,
+        &current_day_epoch().to_string(),
+    )
+    .await?;
     db::set_system_config_value(pool, SYSTEM_CONFIG_CLOUD_SUSPEND_REASON, reason).await?;
     Ok(())
 }
@@ -117,7 +122,7 @@ pub async fn is_cloud_suspended(pool: &SqlitePool) -> Result<bool, CloudGuardErr
     Ok(
         db::get_system_config_value(pool, SYSTEM_CONFIG_CLOUD_SUSPENDED)
             .await?
-            .is_some_and(|v| v == "1"),
+            .is_some_and(|day| day == current_day_epoch().to_string()),
     )
 }
 
@@ -255,9 +260,7 @@ pub async fn snapshot(pool: &SqlitePool) -> Result<CloudGuardSnapshot, CloudGuar
     let config = AppConfig::from_env();
     let day_epoch = current_day_epoch();
     let daily = db::get_cloud_usage_for_day(pool, day_epoch).await?;
-    let suspended = db::get_system_config_value(pool, SYSTEM_CONFIG_CLOUD_SUSPENDED)
-        .await?
-        .is_some_and(|v| v == "1");
+    let suspended = is_cloud_suspended(pool).await?;
     let suspend_reason = db::get_system_config_value(pool, SYSTEM_CONFIG_CLOUD_SUSPEND_REASON)
         .await?
         .filter(|value| !value.trim().is_empty());
@@ -332,4 +335,28 @@ fn percent(value: i64, limit: i64) -> f64 {
         return 0.0;
     }
     ((value as f64 / limit as f64) * 100.0).clamp(0.0, 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tripped_breaker_resets_with_the_daily_limits() {
+        let pool = db::init_db("sqlite::memory:").await.unwrap();
+        set_cloud_suspension(&pool, "daily egress exceeded")
+            .await
+            .unwrap();
+        assert!(is_cloud_suspended(&pool).await.unwrap());
+
+        db::set_system_config_value(
+            &pool,
+            SYSTEM_CONFIG_CLOUD_SUSPENDED,
+            &(current_day_epoch() - 1).to_string(),
+        )
+        .await
+        .unwrap();
+
+        assert!(!is_cloud_suspended(&pool).await.unwrap());
+    }
 }

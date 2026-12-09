@@ -162,61 +162,70 @@ impl RepairWorker {
         diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
 
         loop {
-            if let Some(pack) = db::get_next_pack_requiring_reconciliation(&self.pool).await? {
-                diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Active);
-                let desired_mode =
-                    db::get_desired_storage_mode_for_pack(&self.pool, &pack.pack_id).await?;
-                match self.reconcile_pack_mode(&pack).await {
-                    Ok(()) => {
-                        db::clear_pack_repair_backoff(&self.pool, &pack.pack_id).await?;
-                        info!(
-                            "repair worker reconciled pack {} to mode {}",
-                            pack.pack_id,
-                            desired_mode.as_str()
-                        );
-                    }
-                    Err(err) => {
-                        let attempts = self.defer_pack(&pack.pack_id).await?;
-                        warn!(
-                            "repair worker reconciliation failed for pack {} (attempt {}): {}",
-                            pack.pack_id, attempts, err
-                        );
-                        diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
-                        sleep(self.retry_delay).await;
-                    }
-                }
-                continue;
-            }
-
-            if let Some(pack) = db::get_next_degraded_pack(&self.pool).await? {
-                if !db::pack_requires_healthy(&self.pool, &pack.pack_id).await? {
-                    self.defer_pack(&pack.pack_id).await?;
-                    diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
-                    sleep(self.poll_interval).await;
-                    continue;
-                }
-
-                diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Active);
-                match self.repair_pack(&pack).await {
-                    Ok(()) => {
-                        db::clear_pack_repair_backoff(&self.pool, &pack.pack_id).await?;
-                        info!("repair worker restored pack {} to healthy", pack.pack_id);
-                    }
-                    Err(err) => {
-                        let attempts = self.defer_pack(&pack.pack_id).await?;
-                        error!(
-                            "repair worker failed for pack {} (attempt {}): {}",
-                            pack.pack_id, attempts, err
-                        );
-                        diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
-                        sleep(self.retry_delay).await;
-                    }
-                }
-            } else {
-                diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
-                sleep(self.poll_interval).await;
+            if let Err(err) = self.run_iteration().await {
+                error!("Repair worker iteration failed: {err}");
+                diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Error);
+                sleep(self.retry_delay).await;
             }
         }
+    }
+
+    async fn run_iteration(&self) -> Result<(), RepairError> {
+        if let Some(pack) = db::get_next_pack_requiring_reconciliation(&self.pool).await? {
+            diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Active);
+            let desired_mode =
+                db::get_desired_storage_mode_for_pack(&self.pool, &pack.pack_id).await?;
+            match self.reconcile_pack_mode(&pack).await {
+                Ok(()) => {
+                    db::clear_pack_repair_backoff(&self.pool, &pack.pack_id).await?;
+                    info!(
+                        "repair worker reconciled pack {} to mode {}",
+                        pack.pack_id,
+                        desired_mode.as_str()
+                    );
+                }
+                Err(err) => {
+                    let attempts = self.defer_pack(&pack.pack_id).await?;
+                    warn!(
+                        "repair worker reconciliation failed for pack {} (attempt {}): {}",
+                        pack.pack_id, attempts, err
+                    );
+                    diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
+                    sleep(self.retry_delay).await;
+                }
+            }
+            return Ok(());
+        }
+
+        if let Some(pack) = db::get_next_degraded_pack(&self.pool).await? {
+            if !db::pack_requires_healthy(&self.pool, &pack.pack_id).await? {
+                self.defer_pack(&pack.pack_id).await?;
+                diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
+                sleep(self.poll_interval).await;
+                return Ok(());
+            }
+
+            diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Active);
+            match self.repair_pack(&pack).await {
+                Ok(()) => {
+                    db::clear_pack_repair_backoff(&self.pool, &pack.pack_id).await?;
+                    info!("repair worker restored pack {} to healthy", pack.pack_id);
+                }
+                Err(err) => {
+                    let attempts = self.defer_pack(&pack.pack_id).await?;
+                    error!(
+                        "repair worker failed for pack {} (attempt {}): {}",
+                        pack.pack_id, attempts, err
+                    );
+                    diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
+                    sleep(self.retry_delay).await;
+                }
+            }
+        } else {
+            diagnostics::set_worker_status(WorkerKind::Repair, WorkerStatus::Idle);
+            sleep(self.poll_interval).await;
+        }
+        Ok(())
     }
 
     pub async fn run_repair_batch_now(pool: SqlitePool) -> Result<RepairBatchReport, RepairError> {
@@ -300,7 +309,10 @@ impl RepairWorker {
         let summary = db::summarize_pack_shards(&self.pool, &pack.pack_id).await?;
         let status = db::resolve_pack_status_for_mode(StorageMode::Ec2_1, summary);
         match status {
-            PackStatus::Healthy => return Ok(()),
+            PackStatus::Healthy => {
+                db::update_pack_status(&self.pool, &pack.pack_id, PackStatus::Healthy).await?;
+                return Ok(());
+            }
             PackStatus::Unreadable => {
                 db::update_pack_status(&self.pool, &pack.pack_id, PackStatus::Unreadable).await?;
                 return Ok(());

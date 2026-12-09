@@ -120,6 +120,12 @@ pub enum UploaderError {
         operation: &'static str,
         details: String,
     },
+    Rejected {
+        provider: &'static str,
+        operation: &'static str,
+        status: u16,
+        details: String,
+    },
     CloudGuard(String),
 }
 
@@ -141,6 +147,15 @@ impl fmt::Display for UploaderError {
                 operation,
                 details,
             } => write!(f, "{provider} {operation} failed: {details}"),
+            Self::Rejected {
+                provider,
+                operation,
+                status,
+                details,
+            } => write!(
+                f,
+                "{provider} {operation} rejected with HTTP {status}: {details}"
+            ),
             Self::CloudGuard(details) => write!(f, "cloud guard blocked operation: {details}"),
         }
     }
@@ -307,7 +322,12 @@ impl Uploader {
             .content_type(content_type)
             .send()
             .await
-            .map_err(|err| self.sdk_error("put_object", err))?;
+            .map_err(|err| {
+                let status = err
+                    .raw_response()
+                    .map(|response| response.status().as_u16());
+                self.sdk_error("put_object", status, err)
+            })?;
 
         Ok(UploadedPack {
             provider: self.provider_name,
@@ -384,45 +404,56 @@ impl UploadWorker {
         diagnostics::set_worker_status(WorkerKind::Uploader, WorkerStatus::Idle);
 
         loop {
-            self.maybe_process_runtime_reload_signal().await;
-
-            let Some(job) = db::get_next_upload_job(&self.pool).await? else {
-                diagnostics::set_worker_status(WorkerKind::Uploader, WorkerStatus::Idle);
+            if let Err(err) = self.run_iteration().await {
+                error!("Uploader worker iteration failed: {err}");
+                diagnostics::set_worker_status(WorkerKind::Uploader, WorkerStatus::Error);
+                let _ = db::reset_in_progress_upload_jobs(&self.pool).await;
+                let _ = db::reset_in_progress_upload_targets(&self.pool).await;
                 sleep(self.poll_interval).await;
-                continue;
-            };
-            diagnostics::set_worker_status(WorkerKind::Uploader, WorkerStatus::Active);
-
-            match self.process_job(&job).await? {
-                JobProcessOutcome::Completed => {
-                    db::mark_upload_job_completed(&self.pool, job.id).await?;
-                    diagnostics::clear_upload_error();
-                }
-                JobProcessOutcome::PendingRetry {
-                    delay,
-                    failed_shards,
-                } => {
-                    let attempts =
-                        db::requeue_upload_job_after(&self.pool, job.id, delay.as_millis() as i64)
-                            .await?;
-                    let message = format!(
-                        "upload job {} remains pending for [{}]; retry after {:?} (job_attempts={})",
-                        job.pack_id,
-                        failed_shards.join(", "),
-                        delay,
-                        attempts
-                    );
-                    diagnostics::record_upload_error(message.clone());
-                    warn!("{message}");
-                }
-                JobProcessOutcome::Failed => {
-                    db::mark_upload_job_failed(&self.pool, job.id).await?;
-                    let message = format!("upload job {} became unreadable", job.pack_id);
-                    diagnostics::record_upload_error(message.clone());
-                    error!("{message}");
-                }
             }
         }
+    }
+
+    async fn run_iteration(&mut self) -> Result<(), UploaderError> {
+        self.maybe_process_runtime_reload_signal().await;
+
+        let Some(job) = db::get_next_upload_job(&self.pool).await? else {
+            diagnostics::set_worker_status(WorkerKind::Uploader, WorkerStatus::Idle);
+            sleep(self.poll_interval).await;
+            return Ok(());
+        };
+        diagnostics::set_worker_status(WorkerKind::Uploader, WorkerStatus::Active);
+
+        match self.process_job(&job).await? {
+            JobProcessOutcome::Completed => {
+                db::mark_upload_job_completed(&self.pool, job.id).await?;
+                diagnostics::clear_upload_error();
+            }
+            JobProcessOutcome::PendingRetry {
+                delay,
+                failed_shards,
+            } => {
+                let attempts =
+                    db::requeue_upload_job_after(&self.pool, job.id, delay.as_millis() as i64)
+                        .await?;
+                let message = format!(
+                    "upload job {} remains pending for [{}]; retry after {:?} (job_attempts={})",
+                    job.pack_id,
+                    failed_shards.join(", "),
+                    delay,
+                    attempts
+                );
+                diagnostics::record_upload_error(message.clone());
+                warn!("{message}");
+            }
+            JobProcessOutcome::Failed => {
+                db::mark_upload_job_failed(&self.pool, job.id).await?;
+                let message = format!("upload job {} became unreadable", job.pack_id);
+                diagnostics::record_upload_error(message.clone());
+                error!("{message}");
+            }
+        }
+        Ok(())
     }
 
     async fn maybe_process_runtime_reload_signal(&mut self) {
@@ -602,6 +633,7 @@ impl UploadWorker {
                     .await?;
                 db::mark_upload_target_failed(&self.pool, job.id, &shard.provider, &message)
                     .await?;
+                max_attempts = max_attempts.max(UPLOAD_RETRY_PLATEAU_AT);
                 failed_shards.push(format!(
                     "{} shard {}: {}",
                     shard.provider, shard.shard_index, message
@@ -622,6 +654,7 @@ impl UploadWorker {
                     .await?;
                 db::mark_upload_target_failed(&self.pool, job.id, &shard.provider, &message)
                     .await?;
+                max_attempts = max_attempts.max(UPLOAD_RETRY_PLATEAU_AT);
                 failed_shards.push(format!(
                     "{} shard {}: {}",
                     shard.provider, shard.shard_index, message
@@ -680,6 +713,7 @@ impl UploadWorker {
                     .await?;
                 db::mark_upload_target_failed(&self.pool, job.id, &shard.provider, &message)
                     .await?;
+                max_attempts = max_attempts.max(UPLOAD_RETRY_PLATEAU_AT);
                 failed_shards.push(format!(
                     "{} shard {}: {}",
                     shard.provider, shard.shard_index, message
@@ -762,6 +796,7 @@ impl UploadWorker {
                             &err.to_string(),
                         )
                         .await?;
+                        max_attempts = max_attempts.max(UPLOAD_RETRY_PLATEAU_AT);
                         failed_shards.push(format!(
                             "{} shard {}: {}",
                             shard.provider, shard.shard_index, err
@@ -1030,11 +1065,25 @@ impl Uploader {
         self.force_path_style
     }
 
-    fn sdk_error(&self, operation: &'static str, err: impl std::error::Error) -> UploaderError {
-        UploaderError::Upload {
-            provider: self.provider_name,
-            operation,
-            details: format_error_details(&err),
+    fn sdk_error(
+        &self,
+        operation: &'static str,
+        status: Option<u16>,
+        err: impl std::error::Error,
+    ) -> UploaderError {
+        let details = format_error_details(&err);
+        match status {
+            Some(status @ 400..=499) if status != 408 && status != 429 => UploaderError::Rejected {
+                provider: self.provider_name,
+                operation,
+                status,
+                details,
+            },
+            _ => UploaderError::Upload {
+                provider: self.provider_name,
+                operation,
+                details,
+            },
         }
     }
 }
@@ -1112,5 +1161,38 @@ mod tests {
             ),
             "automatyczne sumy kontrolne musza pozostac wylaczone"
         );
+    }
+
+    #[tokio::test]
+    async fn revoked_keys_and_missing_buckets_are_not_retried() {
+        let uploader = Uploader::from_provider_config(ProviderConfig {
+            provider_name: "backblaze-b2",
+            endpoint: "https://example.invalid".to_string(),
+            region: "auto".to_string(),
+            bucket: "test-bucket".to_string(),
+            access_key_id: "key".to_string(),
+            secret_access_key: "secret".to_string(),
+            force_path_style: true,
+        })
+        .await
+        .unwrap();
+        let error = || std::io::Error::other("sdk");
+
+        for status in [401, 403, 404] {
+            assert!(
+                !uploader
+                    .sdk_error("put_object", Some(status), error())
+                    .is_retryable(),
+                "HTTP {status} must not be retried"
+            );
+        }
+        for status in [Some(408), Some(429), Some(500), Some(503), None] {
+            assert!(
+                uploader
+                    .sdk_error("put_object", status, error())
+                    .is_retryable(),
+                "{status:?} must be retried"
+            );
+        }
     }
 }

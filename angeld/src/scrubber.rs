@@ -22,7 +22,7 @@ use std::env;
 use std::fmt;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
-use tracing::warn;
+use tracing::{error, warn};
 
 pub struct ScrubberWorker {
     pool: SqlitePool,
@@ -106,8 +106,13 @@ impl ScrubberWorker {
             let pack_count = db::count_all_packs(&self.pool).await.unwrap_or(0);
             let effective_interval = self.effective_poll_interval(pack_count);
             diagnostics::set_worker_status(WorkerKind::Scrubber, WorkerStatus::Active);
-            let _ = self.run_one_batch().await?;
-            diagnostics::set_worker_status(WorkerKind::Scrubber, WorkerStatus::Idle);
+            match self.run_one_batch().await {
+                Ok(_) => diagnostics::set_worker_status(WorkerKind::Scrubber, WorkerStatus::Idle),
+                Err(err) => {
+                    error!("scrubber batch failed: {err}");
+                    diagnostics::set_worker_status(WorkerKind::Scrubber, WorkerStatus::Error);
+                }
+            }
             sleep(effective_interval).await;
         }
     }
