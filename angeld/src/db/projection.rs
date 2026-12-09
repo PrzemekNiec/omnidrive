@@ -211,6 +211,7 @@ pub async fn get_active_file_for_projection_by_inode(
             ON fr.inode_id = i.id
            AND fr.is_current = 1
         WHERE i.kind = 'FILE'
+          AND i.deleted_at IS NULL
           AND i.id = ?
         LIMIT 1
         "#,

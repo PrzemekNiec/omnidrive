@@ -346,18 +346,17 @@ async fn post_sync_upload_targets(
 async fn post_gc_orphans(
     State(state): State<ApiState>,
     headers: HeaderMap,
-) -> Result<Json<db::GcOrphanReport>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let _caller = acl::require_role(&state.pool, &headers, Role::Admin).await?;
-    let report = db::gc_orphan_packs(&state.pool).await?;
+    let orphan_pack_ids = db::get_orphaned_pack_ids(&state.pool, 1000).await?;
     info!(
-        "gc-orphans: removed {} orphan packs ({} pack_shards, {} pack_locations, {} upload_jobs, {} targets)",
-        report.deleted_packs,
-        report.deleted_pack_shards,
-        report.deleted_pack_locations,
-        report.deleted_upload_jobs,
-        report.deleted_upload_job_targets,
+        "gc-orphans: {} orphan packs awaiting the GC worker",
+        orphan_pack_ids.len()
     );
-    Ok(Json(report))
+    Ok(Json(serde_json::json!({
+        "orphan_pack_ids": orphan_pack_ids,
+        "collected_by": "gc_worker",
+    })))
 }
 
 async fn get_retry_storms(

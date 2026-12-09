@@ -87,6 +87,24 @@ pub async fn upsert_inode(
         return Ok(existing.id);
     }
 
+    let revived: Option<i64> = sqlx::query_scalar(
+        "UPDATE inodes SET deleted_at = NULL, size = ?, mtime = ? \
+         WHERE ((parent_id IS NULL AND ? IS NULL) OR parent_id = ?) \
+           AND name = ? AND kind = ? AND deleted_at IS NOT NULL \
+         RETURNING id",
+    )
+    .bind(size)
+    .bind(mtime)
+    .bind(parent_id)
+    .bind(parent_id)
+    .bind(name)
+    .bind(kind)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(id) = revived {
+        return Ok(id);
+    }
+
     let result = sqlx::query(
         r#"
         INSERT INTO inodes (parent_id, name, kind, size, mtime)
@@ -283,6 +301,56 @@ mod tests {
             Err(sqlx::Error::Database(err)) if err.is_unique_violation() => Ok(()),
             other => panic!("expected unique violation for duplicate root name, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn recreating_a_deleted_file_in_a_subdirectory_revives_its_inode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = init_db("sqlite::memory:").await?;
+        let docs = create_inode(&pool, None, "docs", "DIR", 0).await?;
+        let report = upsert_inode(&pool, Some(docs), "raport.docx", "FILE", 10, Some(1)).await?;
+        let old_rev =
+            create_file_revision(&pool, report, 10, None, None, None, "local_write", None).await?;
+        soft_delete_inode(&pool, report, 1_000).await?;
+
+        let again = upsert_inode(&pool, Some(docs), "raport.docx", "FILE", 20, Some(2)).await?;
+
+        assert_eq!(again, report);
+        let revived = get_inode_by_id(&pool, report).await?.unwrap();
+        assert_eq!(revived.deleted_at, None);
+        assert_eq!(revived.size, 20);
+        let history: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM file_revisions WHERE revision_id = ?")
+                .bind(old_rev)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            history, 1,
+            "the deleted version stays in the revision history"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_inode_projection_skips_deleted_files() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let pool = init_db("sqlite::memory:").await?;
+        let inode = create_inode(&pool, None, "gone.txt", "FILE", 3).await?;
+        create_file_revision(&pool, inode, 3, None, None, None, "local_write", None).await?;
+        assert!(
+            get_active_file_for_projection_by_inode(&pool, inode)
+                .await?
+                .is_some()
+        );
+
+        soft_delete_inode(&pool, inode, 1_000).await?;
+
+        assert!(
+            get_active_file_for_projection_by_inode(&pool, inode)
+                .await?
+                .is_none()
+        );
+        Ok(())
     }
 
     #[tokio::test]

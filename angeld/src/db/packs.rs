@@ -200,6 +200,12 @@ pub async fn find_pack_by_plaintext_hash(
         WHERE plaintext_hash = ?
           AND storage_mode = ?
           AND status != 'UNREADABLE'
+          AND EXISTS (
+              SELECT 1
+              FROM pack_locations pl
+              INNER JOIN chunk_refs cr ON cr.chunk_id = pl.chunk_id
+              WHERE pl.pack_id = packs.pack_id
+          )
         ORDER BY
             CASE status
                 WHEN 'COMPLETED_HEALTHY' THEN 0
@@ -226,10 +232,13 @@ pub async fn get_orphaned_pack_ids(
         r#"
         SELECT p.pack_id
         FROM packs p
-        LEFT JOIN pack_locations pl
-            ON pl.pack_id = p.pack_id
-        WHERE pl.pack_id IS NULL
-          AND p.status != 'UPLOADING'
+        WHERE p.status != 'UPLOADING'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM pack_locations pl
+              INNER JOIN chunk_refs cr ON cr.chunk_id = pl.chunk_id
+              WHERE pl.pack_id = p.pack_id
+          )
         ORDER BY p.pack_id ASC
         LIMIT ?
         "#,
@@ -529,6 +538,11 @@ pub async fn delete_pack_metadata(pool: &SqlitePool, pack_id: &str) -> Result<()
     .execute(&mut *tx)
     .await?;
 
+    sqlx::query("DELETE FROM pack_deks WHERE pack_id = ?")
+        .bind(pack_id)
+        .execute(&mut *tx)
+        .await?;
+
     sqlx::query(
         r#"
         DELETE FROM packs
@@ -728,6 +742,65 @@ mod tests {
         assert_eq!(
             second.pack_id, "pack-b",
             "nienaprawialny pack glodzi cala kolejke napraw"
+        );
+    }
+
+    #[tokio::test]
+    async fn purged_file_hands_its_packs_to_the_cloud_gc_unless_shared() {
+        use crate::db::{
+            create_file_revision, create_inode, delete_file_chunks, delete_inode_record,
+            register_chunk,
+        };
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let file_with_pack = |name: &'static str, chunk: [u8; 32], pack: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let inode = create_inode(&pool, None, name, "FILE", 4).await.unwrap();
+                let rev = create_file_revision(&pool, inode, 4, None, None, None, "local", None)
+                    .await
+                    .unwrap();
+                register_chunk(&pool, rev, &chunk, 0, 4).await.unwrap();
+                link_chunk_to_pack(&pool, &chunk, pack, 0, 64)
+                    .await
+                    .unwrap();
+                inode
+            }
+        };
+        let purged = file_with_pack("purged.bin", [1u8; 32], "pack-purged").await;
+        insert_pack(
+            &pool,
+            "pack-purged",
+            StorageMode::Ec2_1,
+            PackStatus::Healthy,
+        )
+        .await;
+        let shared = file_with_pack("shared-a.bin", [2u8; 32], "pack-shared").await;
+        file_with_pack("shared-b.bin", [2u8; 32], "pack-shared").await;
+        insert_pack(
+            &pool,
+            "pack-shared",
+            StorageMode::Ec2_1,
+            PackStatus::Healthy,
+        )
+        .await;
+        assert!(get_orphaned_pack_ids(&pool, 10).await.unwrap().is_empty());
+
+        for inode in [purged, shared] {
+            delete_file_chunks(&pool, inode).await.unwrap();
+            delete_inode_record(&pool, inode).await.unwrap();
+        }
+
+        assert_eq!(
+            get_orphaned_pack_ids(&pool, 10).await.unwrap(),
+            vec!["pack-purged".to_string()]
+        );
+        let reusable = find_pack_by_plaintext_hash(&pool, "", StorageMode::Ec2_1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reusable.pack_id, "pack-shared",
+            "an orphan must not be reused by dedup"
         );
     }
 
