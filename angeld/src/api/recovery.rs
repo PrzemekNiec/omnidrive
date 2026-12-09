@@ -355,8 +355,9 @@ async fn restore_from_recovery_key(
         r#"{{"mode":"LOCAL_VAULT","parameter_set_version":{},"memory_cost_kib":{},"time_cost":{},"lanes":{}}}"#,
         params.parameter_set_version, params.memory_cost_kib, params.time_cost, params.lanes
     );
+    let mut tx = state.pool.begin().await?;
     db::rotate_vault_state(
-        &state.pool,
+        &mut *tx,
         &new_salt,
         &argon2_params_json,
         &new_wrapped,
@@ -364,7 +365,7 @@ async fn restore_from_recovery_key(
     )
     .await?;
     db::set_vault_config(
-        &state.pool,
+        &mut *tx,
         &new_salt,
         i64::from(params.parameter_set_version),
         i64::from(params.memory_cost_kib),
@@ -372,6 +373,13 @@ async fn restore_from_recovery_key(
         i64::from(params.lanes),
     )
     .await?;
+    sqlx::query("DELETE FROM user_sessions")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if let Err(err) = crate::windows_hello::clear_stored_credential() {
+        tracing::warn!("[RECOVERY] stored Windows Hello credential not cleared: {err}");
+    }
 
     state.recovery_limiter.record_success(ip);
     let _ = db::insert_audit_log(
