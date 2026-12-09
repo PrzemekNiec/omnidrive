@@ -558,8 +558,18 @@ pub async fn delete_pack_metadata(pool: &SqlitePool, pack_id: &str) -> Result<()
 }
 
 #[allow(dead_code)]
-pub fn resolve_pack_status(summary: PackShardSummary) -> PackStatus {
-    resolve_pack_status_for_mode(StorageMode::Ec2_1, summary)
+pub async fn resolve_pack_status(
+    pool: &SqlitePool,
+    pack_id: &str,
+) -> Result<PackStatus, sqlx::Error> {
+    let pack = get_pack(pool, pack_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    let summary = summarize_pack_shards(pool, pack_id).await?;
+    Ok(resolve_pack_status_for_mode(
+        StorageMode::from_str(&pack.storage_mode),
+        summary,
+    ))
 }
 
 #[allow(dead_code)]
@@ -801,6 +811,40 @@ mod tests {
         assert_eq!(
             reusable.pack_id, "pack-shared",
             "an orphan must not be reused by dedup"
+        );
+    }
+
+    #[tokio::test]
+    async fn pack_status_follows_the_packs_own_storage_mode() {
+        use crate::db::{ShardRole, mark_pack_shard_completed, register_pack_shard};
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        insert_pack(
+            &pool,
+            "standard",
+            StorageMode::SingleReplica,
+            PackStatus::Uploading,
+        )
+        .await;
+        register_pack_shard(
+            &pool,
+            "standard",
+            0,
+            ShardRole::Data,
+            "r2",
+            "k",
+            1,
+            "s",
+            "PENDING",
+        )
+        .await
+        .unwrap();
+        mark_pack_shard_completed(&pool, "standard", 0)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            resolve_pack_status(&pool, "standard").await.unwrap(),
+            PackStatus::Healthy
         );
     }
 

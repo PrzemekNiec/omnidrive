@@ -387,8 +387,7 @@ impl IngestWorker {
             let mut any_failed = false;
 
             for pack_id in &pack_result.pack_ids {
-                let summary = db::summarize_pack_shards(&self.pool, pack_id).await?;
-                let status = db::resolve_pack_status(summary);
+                let status = db::resolve_pack_status(&self.pool, pack_id).await?;
 
                 match status {
                     db::PackStatus::Healthy | db::PackStatus::Degraded => {
