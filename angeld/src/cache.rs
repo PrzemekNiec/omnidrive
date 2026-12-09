@@ -238,7 +238,7 @@ impl CacheManager {
         self.root_dir
             .join(dir_a)
             .join(dir_b)
-            .join(format!("{cache_key}.bin"))
+            .join(format!("{digest_hex}.bin"))
     }
 
     async fn encrypt_cache_payload(
@@ -314,4 +314,55 @@ fn hex_lower(bytes: &[u8]) -> String {
         let _ = write!(&mut output, "{byte:02x}");
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cached_chunk_is_a_plain_file_not_an_ntfs_stream() {
+        let root_dir = env::temp_dir().join(format!(
+            "omnidrive-cache-ads-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pool = db::init_db("sqlite::memory:").await.unwrap();
+        let vault_keys = VaultKeyStore::new();
+        vault_keys.unlock(&pool, "1234").await.unwrap();
+        let cache = CacheManager {
+            pool: pool.clone(),
+            vault_keys,
+            root_dir: root_dir.clone(),
+            max_bytes: 1 << 30,
+            metrics: Arc::new(CacheMetrics::default()),
+        };
+        let inode = db::create_inode(&pool, None, "a.bin", "FILE", 5)
+            .await
+            .unwrap();
+        let revision = db::create_file_revision(&pool, inode, 5, None, None, None, "local", None)
+            .await
+            .unwrap();
+
+        cache
+            .put_chunk(inode, revision, 0, "pack", "a.bin", b"hello", false)
+            .await
+            .unwrap();
+
+        let key = CacheManager::cache_key(revision, 0);
+        let entry = db::get_cache_entry(&pool, &key).await.unwrap().unwrap();
+        let path = PathBuf::from(&entry.cache_path);
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!name.contains(':'), "cache file name {name}");
+        let listed: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(listed, vec![name]);
+        assert_eq!(cache.get_chunk(&key).await.unwrap().unwrap(), b"hello");
+
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
 }
