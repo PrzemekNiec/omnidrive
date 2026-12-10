@@ -118,11 +118,16 @@ unsafe fn fetch_data_callback_inner(
 
     if !context.downloader.has_remote_providers() {
         warn!(
-            "smart-sync: no remote providers configured for request_key={}, inode={}, revision={}; returning empty hydration result in setup/local-only mode",
+            "smart-sync: no remote providers configured for request_key={}, inode={}, revision={}; failing hydration",
             request.request_key, request.inode_id, request.revision_id
         );
         flush_smart_sync_logs();
-        let _ = complete_transfer_success(&request, &[]);
+        if let Err(err) = complete_transfer_failure_from_request(&request) {
+            warn!(
+                "smart-sync: CfExecute failure completion failed for request_key={}: {}",
+                request.request_key, err
+            );
+        }
         return;
     }
 
@@ -354,41 +359,6 @@ fn decode_file_identity(
 
     let identity = unsafe { ptr::read_unaligned(identity_ptr.cast::<PlaceholderIdentity>()) };
     Some(identity)
-}
-
-fn complete_transfer_success(
-    request: &HydrationRequest,
-    bytes: &[u8],
-) -> Result<(), SmartSyncError> {
-    let operation_info = CF_OPERATION_INFO {
-        StructSize: size_of::<CF_OPERATION_INFO>() as u32,
-        Type: CF_OPERATION_TYPE_TRANSFER_DATA,
-        ConnectionKey: request.connection_key,
-        TransferKey: request.transfer_key,
-        CorrelationVector: ptr::null(),
-        SyncStatus: ptr::null(),
-        RequestKey: request.request_key,
-    };
-
-    let mut operation_parameters = CF_OPERATION_PARAMETERS {
-        ParamSize: size_of::<CF_OPERATION_PARAMETERS>() as u32,
-        ..Default::default()
-    };
-    operation_parameters.Anonymous.TransferData =
-        windows::Win32::Storage::CloudFilters::CF_OPERATION_PARAMETERS_0_0 {
-            Flags: CF_OPERATION_TRANSFER_DATA_FLAGS(0),
-            CompletionStatus: NTSTATUS(STATUS_SUCCESS),
-            Buffer: bytes.as_ptr().cast(),
-            Offset: request.offset,
-            Length: i64::try_from(bytes.len())
-                .map_err(|_| SmartSyncError::InvalidPath("range length overflow"))?,
-        };
-
-    unsafe {
-        CfExecute(&operation_info, &mut operation_parameters)?;
-    }
-
-    Ok(())
 }
 
 /// Transfer a single chunk slice to Windows at an explicit file offset.
