@@ -672,11 +672,18 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         let mut upload_task = tokio::spawn(async move { worker.run().await });
         let mut api_task = tokio::spawn(async move { api.run().await });
         let mut peer_task = tokio::spawn(async move { peer_service.run().await });
-        let _pipe_task = tokio::spawn(pipe_server::run_pipe_server(pool.clone()));
+        let mut pipe_task = tokio::spawn(pipe_server::run_pipe_server(pool.clone()));
         let watcher_future = watcher.run();
         tokio::pin!(watcher_future);
 
         let result = tokio::select! {
+            result = &mut pipe_task => {
+                upload_task.abort();
+                api_task.abort();
+                peer_task.abort();
+                result?;
+                Err("pipe server stopped".into())
+            }
             result = &mut upload_task => {
                 api_task.abort();
                 peer_task.abort();
@@ -776,11 +783,11 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut metadata_fetch_task = metadata_fetch_worker;
     let mut api_task = tokio::spawn(async move { api.run().await });
     let mut peer_task = tokio::spawn(async move { peer_service.run().await });
-    let _pipe_task = tokio::spawn(pipe_server::run_pipe_server(pool.clone()));
+    let pipe_task = tokio::spawn(pipe_server::run_pipe_server(pool.clone()));
 
     // Periodic cleanup of expired share password tokens (every 5 minutes)
     let cleanup_pool = pool.clone();
-    let _token_cleanup_task = tokio::spawn(async move {
+    let token_cleanup_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
         loop {
             interval.tick().await;
@@ -806,7 +813,7 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let sweeper_pool = pool.clone();
-    let _soft_delete_sweeper = tokio::spawn(async move {
+    let soft_delete_sweeper = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             ticker.tick().await;
@@ -840,10 +847,32 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let background_tasks = async {
+        tokio::select! {
+            result = pipe_task => ("pipe server", result),
+            result = token_cleanup_task => ("token cleanup", result),
+            result = soft_delete_sweeper => ("soft-delete sweeper", result),
+        }
+    };
+    tokio::pin!(background_tasks);
+
     let watcher_future = watcher.run();
     tokio::pin!(watcher_future);
 
     let result = tokio::select! {
+        (name, result) = &mut background_tasks => {
+            upload_task.abort();
+            repair_task.abort();
+            scrubber_task.abort();
+            gc_task.abort();
+            ingest_task.abort();
+            metadata_backup_task.abort();
+            metadata_fetch_task.abort();
+            api_task.abort();
+            peer_task.abort();
+            result?;
+            Err(format!("{name} stopped").into())
+        }
         result = &mut upload_task => {
             repair_task.abort();
             scrubber_task.abort();
