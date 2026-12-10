@@ -68,15 +68,44 @@ pub fn is_invite_code_valid(code: &InviteCodeRecord) -> bool {
     true
 }
 
-pub async fn consume_invite_code(pool: &SqlitePool, code: &str) -> Result<bool, sqlx::Error> {
+pub async fn consume_invite_code(
+    executor: impl sqlx::SqliteExecutor<'_>,
+    code: &str,
+) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE invite_codes SET used_count = used_count + 1 \
          WHERE code = ? AND used_count < max_uses",
     )
     .bind(code)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+pub async fn redeem_invite_code(
+    pool: &SqlitePool,
+    invite: &InviteCodeRecord,
+    user_id: &str,
+    device_id: &str,
+    device_name: &str,
+    public_key: &[u8],
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if !consume_invite_code(&mut *tx, &invite.code).await? {
+        return Ok(false);
+    }
+    create_user(&mut *tx, user_id, device_name, None, "local", None).await?;
+    create_device(&mut *tx, device_id, user_id, device_name, public_key).await?;
+    add_vault_member(
+        &mut *tx,
+        user_id,
+        &invite.vault_id,
+        &invite.role,
+        Some(&invite.created_by),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn list_invite_codes(
@@ -150,6 +179,81 @@ mod tests {
         assert!(!delete_invite_code(&pool, "INV456").await.unwrap());
         let remaining = list_invite_codes(&pool, "vault-1").await.unwrap();
         assert_eq!(remaining.len(), 1);
+    }
+
+    async fn pool_with_invite(max_uses: i64) -> SqlitePool {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        create_user(&pool, "owner", "Owner", None, "local", None)
+            .await
+            .unwrap();
+        create_device(&pool, "dev-taken", "owner", "OwnerPC", &[1u8; 32])
+            .await
+            .unwrap();
+        create_invite_code(&pool, "INV", "vault-1", "owner", "viewer", max_uses, None)
+            .await
+            .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn redeeming_an_invite_creates_user_device_and_membership() {
+        let pool = pool_with_invite(1).await;
+        let invite = get_invite_code(&pool, "INV").await.unwrap().unwrap();
+
+        let redeemed = redeem_invite_code(&pool, &invite, "u-new", "dev-new", "Laptop", &[2u8; 32])
+            .await
+            .unwrap();
+
+        assert!(redeemed);
+        assert!(get_device(&pool, "dev-new").await.unwrap().is_some());
+        let member = get_vault_member(&pool, "u-new", "vault-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(member.role, "viewer");
+        assert_eq!(
+            get_invite_code(&pool, "INV")
+                .await
+                .unwrap()
+                .unwrap()
+                .used_count,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_redeem_leaves_the_invite_unused_and_creates_nothing() {
+        let pool = pool_with_invite(1).await;
+        let invite = get_invite_code(&pool, "INV").await.unwrap().unwrap();
+
+        let result =
+            redeem_invite_code(&pool, &invite, "u-new", "dev-taken", "Laptop", &[2u8; 32]).await;
+
+        assert!(result.is_err());
+        assert_eq!(
+            get_invite_code(&pool, "INV")
+                .await
+                .unwrap()
+                .unwrap()
+                .used_count,
+            0
+        );
+        assert!(get_user(&pool, "u-new").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn exhausted_invite_redeems_nothing() {
+        let pool = pool_with_invite(1).await;
+        let invite = get_invite_code(&pool, "INV").await.unwrap().unwrap();
+        assert!(consume_invite_code(&pool, "INV").await.unwrap());
+
+        let redeemed = redeem_invite_code(&pool, &invite, "u-new", "dev-new", "Laptop", &[2u8; 32])
+            .await
+            .unwrap();
+
+        assert!(!redeemed);
+        assert!(get_user(&pool, "u-new").await.unwrap().is_none());
+        assert!(get_device(&pool, "dev-new").await.unwrap().is_none());
     }
 
     #[test]

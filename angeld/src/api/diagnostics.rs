@@ -751,8 +751,25 @@ fn provider_connection_status(target_status: &str, has_error: bool) -> String {
         "COMPLETED" => "HEALTHY".to_string(),
         "IN_PROGRESS" if has_error => "DEGRADED".to_string(),
         "IN_PROGRESS" => "ATTEMPTING".to_string(),
-        "PENDING" | "FAILED" if has_error => "DEGRADED".to_string(),
+        "FAILED" | "PERMANENTLY_FAILED" => "FAILED".to_string(),
+        "PENDING" if has_error => "DEGRADED".to_string(),
         "PENDING" => "PENDING".to_string(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::provider_connection_status;
+
+    #[test]
+    fn rejected_or_exhausted_target_reports_failed_for_the_tray() {
+        assert_eq!(provider_connection_status("FAILED", true), "FAILED");
+        assert_eq!(
+            provider_connection_status("PERMANENTLY_FAILED", true),
+            "FAILED"
+        );
+        assert_eq!(provider_connection_status("PENDING", true), "DEGRADED");
+        assert_eq!(provider_connection_status("COMPLETED", false), "HEALTHY");
     }
 }

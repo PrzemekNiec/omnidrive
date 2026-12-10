@@ -22,7 +22,7 @@ pub struct DeviceRecord {
 // ── Devices ──
 
 pub async fn create_device(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
     device_id: &str,
     user_id: &str,
     device_name: &str,
@@ -39,7 +39,7 @@ pub async fn create_device(
     .bind(public_key)
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

@@ -17,7 +17,7 @@ pub async fn get_stats_overview(pool: &SqlitePool) -> Result<StatsOverview, sqlx
             COALESCE(COUNT(*), 0) AS files_count,
             COALESCE(SUM(size), 0) AS logical_size_bytes
         FROM inodes
-        WHERE kind = 'file'
+        WHERE kind = 'FILE'
           AND deleted_at IS NULL
         "#,
     )
@@ -91,4 +91,27 @@ pub async fn get_traffic_buckets(
     .bind(cutoff_bucket)
     .fetch_all(pool)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::*;
+
+    #[tokio::test]
+    async fn overview_counts_live_files_and_skips_dirs_and_soft_deleted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = init_db("sqlite::memory:").await?;
+        let docs = create_inode(&pool, None, "docs", "DIR", 0).await?;
+        create_inode(&pool, Some(docs), "a.txt", "FILE", 100).await?;
+        create_inode(&pool, None, "b.txt", "FILE", 250).await?;
+        let gone = create_inode(&pool, None, "gone.txt", "FILE", 999).await?;
+        soft_delete_inode(&pool, gone, 1_000).await?;
+
+        let overview = get_stats_overview(&pool).await?;
+
+        assert_eq!(overview.files_count, 2);
+        assert_eq!(overview.logical_size_bytes, 350);
+        Ok(())
+    }
 }

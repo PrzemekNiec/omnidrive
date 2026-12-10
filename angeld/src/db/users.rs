@@ -33,7 +33,7 @@ pub fn new_user_id() -> String {
 // ── Epic 34: Multi-user CRUD ─────────────────────────────────────────
 
 pub async fn create_user(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
     user_id: &str,
     display_name: &str,
     email: Option<&str>,
@@ -51,7 +51,7 @@ pub async fn create_user(
     .bind(auth_provider)
     .bind(auth_subject)
     .bind(now)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -99,7 +99,7 @@ pub async fn delete_user(pool: &SqlitePool, user_id: &str) -> Result<bool, sqlx:
 // ── Vault Members ──
 
 pub async fn add_vault_member(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
     user_id: &str,
     vault_id: &str,
     role: &str,
@@ -115,7 +115,7 @@ pub async fn add_vault_member(
     .bind(role)
     .bind(invited_by)
     .bind(now)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

@@ -260,41 +260,21 @@ async fn post_vault_join(
         message: "expected 32-byte X25519 public key (base64url)".to_string(),
     })?;
 
-    db::consume_invite_code(&state.pool, &req.invite_code)
-        .await
-        .map_err(|e| ApiError::Internal {
-            message: e.to_string(),
-        })?;
-
-    let user_id = format!("user-{}", &req.device_id);
-    if let Err(e) =
-        db::create_user(&state.pool, &user_id, &req.device_name, None, "local", None).await
-    {
-        warn!("create_user during join: {e}");
-    }
-
-    if let Err(e) = db::create_device(
+    let user_id = db::new_user_id();
+    let redeemed = db::redeem_invite_code(
         &state.pool,
-        &req.device_id,
+        &invite,
         &user_id,
+        &req.device_id,
         &req.device_name,
         &public_key,
     )
-    .await
-    {
-        warn!("create_device during join: {e}");
-    }
-
-    if let Err(e) = db::add_vault_member(
-        &state.pool,
-        &user_id,
-        &invite.vault_id,
-        &invite.role,
-        Some(&invite.created_by),
-    )
-    .await
-    {
-        warn!("add_vault_member during join: {e}");
+    .await?;
+    if !redeemed {
+        return Err(ApiError::BadRequest {
+            code: "invite_expired_or_exhausted",
+            message: "invite code is expired or exhausted".to_string(),
+        });
     }
 
     let _ = db::insert_audit_log(
