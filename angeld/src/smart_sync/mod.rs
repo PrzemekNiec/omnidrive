@@ -164,7 +164,7 @@ pub fn install_hydration_runtime(
 /// 2. CfDisconnectSyncRoot (sync provider gone)
 /// 3. CfUnregisterSyncRoot (removes CF reparse tags / registry entry)
 /// 4. Unmounts the virtual drive from Explorer
-pub async fn dismount_after_lock(sync_root_path: &Path) -> Result<(), SmartSyncError> {
+pub async fn dismount_after_lock(sync_root_path: &Path) -> Result<bool, SmartSyncError> {
     #[cfg(windows)]
     {
         imp::dismount_after_lock(sync_root_path).await
@@ -172,7 +172,7 @@ pub async fn dismount_after_lock(sync_root_path: &Path) -> Result<(), SmartSyncE
     #[cfg(not(windows))]
     {
         let _ = sync_root_path;
-        Ok(())
+        Ok(false)
     }
 }
 

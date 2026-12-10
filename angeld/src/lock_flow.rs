@@ -2,7 +2,7 @@
 //!
 //! Used by manual logout (α.A.a refactor), idle timeout (α.A.b.2),
 //! Win+L (α.A.b.3) and manual user action. Always succeeds (vault
-//! MUST end up locked); individual teardown failures are logged + ignored.
+//! MUST end up locked); teardown failures are logged and returned in `LockOutcome`.
 
 use crate::db;
 use crate::runtime_paths::RuntimePaths;
@@ -31,12 +31,17 @@ impl LockReason {
     }
 }
 
+pub struct LockOutcome {
+    pub was_unlocked: bool,
+    pub teardown_error: Option<String>,
+}
+
 pub async fn force_lock_and_dismount(
     pool: &SqlitePool,
     vault_keys: &VaultKeyStore,
     reason: LockReason,
     actor: Option<(&str, &str)>, // (user_id, device_id)
-) -> bool {
+) -> LockOutcome {
     let was_unlocked = vault_keys.require_key().await.is_ok();
 
     if was_unlocked {
@@ -74,25 +79,29 @@ pub async fn force_lock_and_dismount(
 
     vault_keys.lock().await;
 
+    let mut teardown_error = None;
     if was_unlocked {
-        info!(
-            "[LOCK_FLOW] locked, reason={:?} — spawning teardown",
-            reason
-        );
-        tokio::spawn(async move {
-            let paths = RuntimePaths::detect();
-            if let Err(err) = smart_sync::dismount_after_lock(&paths.sync_root).await {
-                warn!("[LOCK_FLOW] CF dismount failed: {err}");
-            }
+        info!("[LOCK_FLOW] locked, reason={:?} — tearing down", reason);
+        let paths = RuntimePaths::detect();
+        let dismount = smart_sync::dismount_after_lock(&paths.sync_root).await;
+        if let Err(err) = &dismount {
+            warn!("[LOCK_FLOW] CF dismount failed: {err}");
+            teardown_error = Some(err.to_string());
+        }
+        if !matches!(dismount, Ok(false)) {
             let drive_letter =
                 std::env::var("OMNIDRIVE_DRIVE_LETTER").unwrap_or_else(|_| "O:".to_string());
+            info!("[LOCK_FLOW] unmounting virtual drive {drive_letter}");
             if let Err(err) = crate::virtual_drive::unmount_virtual_drive(&drive_letter) {
                 warn!("[LOCK_FLOW] virtual drive unmount warning: {err}");
             }
-        });
+        }
     }
 
-    was_unlocked
+    LockOutcome {
+        was_unlocked,
+        teardown_error,
+    }
 }
 
 #[cfg(test)]
@@ -111,8 +120,9 @@ mod tests {
     async fn force_lock_when_unlocked_locks_and_returns_true() {
         let (pool, keys) = setup().await;
         assert!(keys.require_key().await.is_ok());
-        let was = force_lock_and_dismount(&pool, &keys, LockReason::IdleTimeout, None).await;
-        assert!(was);
+        let outcome = force_lock_and_dismount(&pool, &keys, LockReason::IdleTimeout, None).await;
+        assert!(outcome.was_unlocked);
+        assert!(outcome.teardown_error.is_none());
         assert!(keys.require_key().await.is_err());
     }
 
@@ -120,8 +130,8 @@ mod tests {
     async fn force_lock_when_already_locked_returns_false() {
         let (pool, keys) = setup().await;
         keys.lock().await;
-        let was = force_lock_and_dismount(&pool, &keys, LockReason::IdleTimeout, None).await;
-        assert!(!was);
+        let outcome = force_lock_and_dismount(&pool, &keys, LockReason::IdleTimeout, None).await;
+        assert!(!outcome.was_unlocked);
     }
 
     #[tokio::test]

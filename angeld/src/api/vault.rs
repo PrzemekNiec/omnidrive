@@ -1006,38 +1006,18 @@ async fn post_vault_lock(
         });
     }
 
-    state.vault_keys.lock().await;
-
-    // Security P0: full CF teardown — recursive dehydrate + disconnect + unregister + unmount.
-    // Vault key already cleared; spawn so the HTTP response returns immediately.
-    tokio::spawn(async move {
-        let paths = crate::runtime_paths::RuntimePaths::detect();
-
-        if let Err(err) = crate::smart_sync::dismount_after_lock(&paths.sync_root).await {
-            tracing::warn!("[LOCK] CF dismount failed: {err}");
-        }
-
-        // Unmount the virtual drive from Explorer after CF is torn down.
-        let drive_letter =
-            std::env::var("OMNIDRIVE_DRIVE_LETTER").unwrap_or_else(|_| "O:".to_string());
-        if let Err(err) = crate::virtual_drive::unmount_virtual_drive(&drive_letter) {
-            tracing::warn!("[LOCK] virtual drive unmount warning: {err}");
-        }
-    });
-
-    let _ = db::insert_audit_log(
+    let outcome = crate::lock_flow::force_lock_and_dismount(
         &state.pool,
-        &caller.vault_id,
-        "vault_locked",
-        Some(&caller.user_id),
-        Some(&caller.device_id),
-        None,
-        None,
-        None,
+        &state.vault_keys,
+        crate::lock_flow::LockReason::ManualUserAction,
+        Some((caller.user_id.as_str(), caller.device_id.as_str())),
     )
     .await;
 
-    Ok(Json(serde_json::json!({ "status": "locked" })))
+    Ok(Json(serde_json::json!({
+        "status": "locked",
+        "teardown_error": outcome.teardown_error,
+    })))
 }
 
 // ── I.4: POST /api/vault/rotate-key ────────────────────────────────

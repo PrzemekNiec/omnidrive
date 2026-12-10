@@ -264,14 +264,7 @@ pub fn unregister_sync_root(sync_root_path: &Path) -> Result<(), SmartSyncError>
             info!("smart-sync: unregistered {}", sync_root.display());
             Ok(())
         }
-        Err(err) => {
-            trace!(
-                "smart-sync: unregister skipped/failed for {}: {}",
-                sync_root.display(),
-                err
-            );
-            Ok(())
-        }
+        Err(err) => Err(err.into()),
     }
 }
 
