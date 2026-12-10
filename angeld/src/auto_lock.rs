@@ -77,14 +77,13 @@ impl AutoLockMonitor {
         self.idle_timeout_secs.load(Ordering::Relaxed)
     }
 
+    pub fn idle_secs(&self) -> u64 {
+        self.now_secs()
+            .saturating_sub(self.last_activity.load(Ordering::Relaxed))
+    }
+
     pub fn remaining_secs(&self) -> u64 {
-        let last = self.last_activity.load(Ordering::Relaxed);
-        let timeout = self.idle_timeout_secs();
-        if last == 0 {
-            // No touch recorded yet — countdown has not started.
-            return timeout;
-        }
-        timeout.saturating_sub(self.now_secs().saturating_sub(last))
+        self.idle_timeout_secs().saturating_sub(self.idle_secs())
     }
 
     pub async fn init(
@@ -157,10 +156,8 @@ impl AutoLockMonitor {
             let me = Arc::clone(&self);
             let _ = AssertUnwindSafe(async move {
                 tokio::time::sleep(tick).await;
-                let now = me.now_secs();
-                let last = me.last_activity.load(Ordering::Relaxed);
-                let timeout = me.idle_timeout_secs.load(Ordering::Relaxed);
-                let elapsed = now.saturating_sub(last);
+                let timeout = me.idle_timeout_secs();
+                let elapsed = me.idle_secs();
                 if elapsed < timeout {
                     return;
                 }
@@ -419,6 +416,20 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn remaining_secs_counts_down_from_daemon_start_like_the_tick_loop() {
+        let _guard = ENV_LOCK.lock().await;
+
+        let pool = fresh_pool().await;
+        let mon = AutoLockMonitor::init(pool, VaultKeyStore::default())
+            .await
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(100)).await;
+
+        assert_eq!(mon.remaining_secs(), 15 * 60 - 100);
+    }
+
     // ── Task α.A.b.2.1: touch() + top-level helpers ─────────────────
 
     #[tokio::test]
@@ -535,6 +546,7 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(std::time::Duration::from_secs(10 * 60)).await;
         tokio::task::yield_now().await;
+        tokio::time::resume();
 
         let (cnt,): (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM audit_logs WHERE action = 'auto_lock'")
