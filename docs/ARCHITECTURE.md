@@ -19,8 +19,8 @@ przy pierwszym przejściu zostały pominięte. Przegląd zamknął się na **147
 **43 × 🔴**, **100 × ⚠️**, **4 × ✅** (naprawione w trakcie: Z4-01, Z6-04, Z6-05, Z6-06).
 Sześć sesji, 121 plików `.rs`, ~48 000 linii kodu plus ~7600 linii statyków.
 
-**Stan rejestru po Fazie 5 (2026-12-11): 156 pozycji** — **4 × 🔴**,
-**56 × ⚠️**, **96 × ✅** (Faza 5: WP5.2 — decyzja D3 = wycofanie trybu A, Z9-23 zamknięte, **Z9-32** dołożone (tryb B nie zbudowany); WP5.1 reszta `e235c96` (Z9-09, Z9-11), WP5.6 `a3c9f9e` (Z2-02, Z9-12, Z11-07), WP5.5 `44c7b43` (Z7-07), WP5.3 część A `62d8540` (Z7-05, Z11-08), WP5.3 część B `c19c831` (Z9-31, Z10-03, Z10-12, Z10-13), WP5.4 `b3f2c53` (Z7-06); **Z10-23** dołożone i naprawione przy WP5.3 — testy biły w prawdziwy sync root; F5 zamknięta; Faza 4: WP4.1-4.5 `fa64abb`, `d4e66d5`, `dbe006b`, `84c2394` — Z1-02 domknięte osobno, bo `fa64abb` go nie obejmował; Z8-18 okazało się naprawione ubocznie w WP6.1 `5d59278`; WP5.1: Z11-01 `10ade67`; Faza 3: WP3.1-3.8 `9ea51e0`..`f033994`; Faza 6a: Z8-02 w WP6.2 `f2ca5c5`, Z7-04 i Z7-14 w WP6.5 `ea0afb6`; Faza 2: Z8-03, Z8-04, Z11-15 naprawione w WP2.1 `05135e1`, Z8-10 i Z8-12 w WP2.2 `8cea13f`, Z9-22 w WP2.3 `64b09db`, **Z10-22** dołożone i naprawione przy sondzie D2; Z7-01, Z10-06 i Z10-09 naprawione w WP1.2 `c8cb7d2`, **Z10-21** dołożone przy pisaniu jego briefu; Z10-18 naprawione w WP1.5 `dd50a35`; Z10-01 i Z10-04 naprawione w WP1.1 `a5aabc6`; Z9-24 naprawione w WP1.4 `93fdea1`; Z8-01 naprawione w WP6.1 `5d59278`; **Z10-20** dołożone przy
+**Stan rejestru po Fazie 5 (2026-12-11): 157 pozycji** — **4 × 🔴**,
+**57 × ⚠️**, **96 × ✅** (**Z3-08** dołożone przy weryfikacji α.B.b — strona odbiorcy wrapu Vault Key nie istnieje; Faza 5: WP5.2 — decyzja D3 = wycofanie trybu A, Z9-23 zamknięte, **Z9-32** dołożone (tryb B nie zbudowany); WP5.1 reszta `e235c96` (Z9-09, Z9-11), WP5.6 `a3c9f9e` (Z2-02, Z9-12, Z11-07), WP5.5 `44c7b43` (Z7-07), WP5.3 część A `62d8540` (Z7-05, Z11-08), WP5.3 część B `c19c831` (Z9-31, Z10-03, Z10-12, Z10-13), WP5.4 `b3f2c53` (Z7-06); **Z10-23** dołożone i naprawione przy WP5.3 — testy biły w prawdziwy sync root; F5 zamknięta; Faza 4: WP4.1-4.5 `fa64abb`, `d4e66d5`, `dbe006b`, `84c2394` — Z1-02 domknięte osobno, bo `fa64abb` go nie obejmował; Z8-18 okazało się naprawione ubocznie w WP6.1 `5d59278`; WP5.1: Z11-01 `10ade67`; Faza 3: WP3.1-3.8 `9ea51e0`..`f033994`; Faza 6a: Z8-02 w WP6.2 `f2ca5c5`, Z7-04 i Z7-14 w WP6.5 `ea0afb6`; Faza 2: Z8-03, Z8-04, Z11-15 naprawione w WP2.1 `05135e1`, Z8-10 i Z8-12 w WP2.2 `8cea13f`, Z9-22 w WP2.3 `64b09db`, **Z10-22** dołożone i naprawione przy sondzie D2; Z7-01, Z10-06 i Z10-09 naprawione w WP1.2 `c8cb7d2`, **Z10-21** dołożone przy pisaniu jego briefu; Z10-18 naprawione w WP1.5 `dd50a35`; Z10-01 i Z10-04 naprawione w WP1.1 `a5aabc6`; Z9-24 naprawione w WP1.4 `93fdea1`; Z8-01 naprawione w WP6.1 `5d59278`; **Z10-20** dołożone przy
 weryfikacji kontrolera tego samego pakietu i naprawione `3c8d61d`). Doszły trzy pozycje (**Z10-16**, **Z10-17** i **Z10-18** — wykryte przy weryfikacji Fazy 0
 i przy pierwszym zielonym przejściu hooka pre-push), z czego Z10-16, Z10-17, Z10-18 i Z10-15 są już naprawione,
 naprawionych jest 22 nowych (WP1.3 zamknęło Z11-03 i Z9-15), a siedem zmieniło wagę po przyjęciu kryterium skutku.
@@ -232,7 +232,8 @@ i **Z11-05**.
 | Z3-03 | ⚠️ | `Box::leak` na ścieżce błędu | czytanie |
 | Z3-04 | ⚠️ | `payloads.rs` w całości nieużywany, `layout.rs` w 4/5 (relikt VFS) | grep |
 | Z3-05 | ⚠️ | Trzy klucze root wyprowadzane i nigdy nieużywane | grep |
-| Z3-06 | ⚠️ | ML-KEM opisany w roadmapie jako odroczony — **jest zbudowany i podpięty** | grep + czytanie |
+| Z3-06 | ⚠️ | ML-KEM opisany w roadmapie jako odroczony — **jest zbudowany i podpięty** (tylko strona zapisu — patrz Z3-08) | grep + czytanie |
+| Z3-08 | ⚠️ | Przekazanie Vault Key urządzeniu jest tylko zapisywane: `post_accept_device` liczy wrap X25519 i hybrydowy, ale `unwrap_vault_key_from_device`, `select_and_unwrap_vault_key` i `GET /api/vault/my-wrapped-key` nie mają wołającego produkcyjnego. Urządzenie członka i tak nie ma skąd wziąć wrapu (żyje w bazie właściciela i w kopii metadanych zaszyfrowanej kluczem z jego hasła) — dołączenie działa wyłącznie przez wspólne hasło. Wrap X25519 obok hybrydy nie otwiera HNDL: oba podróżują tylko w kopii AES-256-GCM (2026-12-11) | grep wołających + `disaster_recovery.rs:588` |
 | Z4-01 | ✅ | DEK per inode → pliki nieodszyfrowywalne | **NAPRAWIONE** `8d24755` |
 | Z4-02 | ⚠️ | `split_ciphertext_into_shards` kopiuje bajt po bajcie (4 mln iteracji/chunk) | czytanie |
 | Z4-03 | ⚠️ | Providerzy zaszyci pozycyjnie; `EC_2_1` wymaga dokładnie tych trzech | czytanie |
@@ -885,11 +886,11 @@ Dwa warianty deszyfrowania V2 istnieją celowo:
 `decrypt_chunk_v2_verified` na ścieżce daemona (jest manifest, więc znamy autorytatywny
 `chunk_id`), a `decrypt_chunk_v2` dla FFI i dekryptora linków share, gdzie manifestu nie ma.
 
-## 3.4 Hybryda post-kwantowa (α.B.b) — **zbudowana i podpięta**
+## 3.4 Hybryda post-kwantowa (α.B.b) — **zbudowana, podpięta tylko po stronie zapisu**
 
-Wbrew zapisom w roadmapie ML-KEM **nie jest odroczone — jest w kodzie i na ścieżce produkcyjnej**:
-`omnidrive-core/hybrid.rs` → `identity::hybrid_wrap_vault_key_for_device` → wołane z
-`api/vault.rs:427`. Szczegóły implementacji:
+Wbrew zapisom w roadmapie ML-KEM **nie jest odroczone — jest w kodzie**, a wrap jest liczony
+na ścieżce produkcyjnej: `omnidrive-core/hybrid.rs` → `identity::hybrid_wrap_vault_key_for_device`
+→ wołane z `api/vault.rs:427`. Rozpakowania nikt nie woła (Z3-08). Szczegóły implementacji:
 
 - **Kombinator X-Wing, nie XOR.** `KEK = HKDF-SHA256(salt="omnidrive-hybrid-wrap-v1",
   ikm = x25519_ss ‖ mlkem_ss, info = transkrypt)`.
@@ -1011,6 +1012,21 @@ są zaimplementowane, mają 12 testów łącznie i są wołane z `api/vault.rs:4
 `encrypted_kyber_private_key`). To rozjazd do rozstrzygnięcia przy rewizji STATUS.md —
 **nie należy planować α.B.b jako pracy do zrobienia**. Otwarte pozostaje pytanie o pokrycie
 smoke'em, nie o istnienie kodu.
+
+### ⚠️ Z3-08 — strona odbiorcy wrapu Vault Key nie istnieje (2026-12-11)
+
+„Podpięte” z Z3-06 dotyczy tylko zapisu. `post_accept_device` liczy oba wrapy i zapisuje je
+w `devices`, ale żaden kod produkcyjny ich nie rozpakowuje: `unwrap_vault_key_from_device`
+(X25519), `hybrid_unwrap_vault_key_from_device` i `select_and_unwrap_vault_key` są wołane
+wyłącznie z testów, a `GET /api/vault/my-wrapped-key` z żadnego klienta. Nie jest to brak
+jednego wywołania: urządzenie członka nie ma kanału, którym wrap mógłby do niego dotrzeć —
+leży w bazie właściciela i w kopii metadanych szyfrowanej `derive_metadata_backup_key(master_key)`,
+czyli kluczem z hasła właściciela. Dołączenie urządzenia działa więc tylko przez wspólne hasło.
+
+Konsekwencja dla HNDL: słabszy wrap X25519 leżący obok hybrydowego nie jest wektorem — oba
+opuszczają urządzenie wyłącznie wewnątrz kopii AES-256-GCM. Ożywienie strony odbiorcy wymaga
+decyzji produktowej (osobne hasła członków + transport wrapu, np. przez mesh peer), a nie
+poprawki — do tego czasu oba wrapy są martwym zapisem.
 
 ### ℹ️ Z3-07 — martwa gałąź w `unlock`
 
