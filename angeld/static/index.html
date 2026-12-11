@@ -4,9 +4,24 @@
   <meta charset="utf-8" />
   <meta content="width=device-width, initial-scale=1.0" name="viewport" />
   <title>OmniDrive — Skarbiec Console</title>
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="/vendor/tailwind.js"></script>
   <style>
+    @font-face {
+      font-family: 'Inter';
+      font-style: normal;
+      font-weight: 400 700;
+      font-display: swap;
+      src: url('/vendor/fonts/inter-latin-ext.woff2') format('woff2');
+      unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+    }
+    @font-face {
+      font-family: 'Inter';
+      font-style: normal;
+      font-weight: 400 700;
+      font-display: swap;
+      src: url('/vendor/fonts/inter-latin.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
     @font-face {
       font-family: 'Material Symbols Outlined';
       font-style: normal;
@@ -16,7 +31,7 @@
     }
   </style>
   <script src="/qrcode.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/jdenticon@3.2.0/dist/jdenticon.min.js" async></script>
+  <script src="/vendor/jdenticon.min.js" async></script>
   <script id="tailwind-config">
     tailwind.config = {
       darkMode: "class",
@@ -1290,10 +1305,12 @@
 
     // ── Auth state — OAuth token (Faza L) ─────────────────────────
     const AUTH_STATE = {
-      oauthToken: localStorage.getItem('omnidrive.oauthToken') || null,
-      expiresAt: parseInt(localStorage.getItem('omnidrive.oauthExpiresAt') || '0', 10),
+      oauthToken: null,
+      expiresAt: 0,
       user: null,
     };
+    localStorage.removeItem('omnidrive.oauthToken');
+    localStorage.removeItem('omnidrive.oauthExpiresAt');
 
     // ── Mapa typów audytu na ikonę / polski tytuł / kolor ─────────
     const AUDIT_ACTION_MAP = {
@@ -3636,8 +3653,6 @@
       const token = params.get('oauth_token');
       if (!token) return false;
       const expiresAt = params.get('expires_at') || '0';
-      localStorage.setItem('omnidrive.oauthToken', token);
-      localStorage.setItem('omnidrive.oauthExpiresAt', expiresAt);
       AUTH_STATE.oauthToken = token;
       AUTH_STATE.expiresAt = parseInt(expiresAt, 10);
       // Remove token from URL — do not leak to browser history or referer
@@ -3950,8 +3965,6 @@
                 headers: { 'Authorization': `Bearer ${oauthTok}` },
               }).catch(() => {});
             }
-            localStorage.removeItem('omnidrive.oauthToken');
-            localStorage.removeItem('omnidrive.oauthExpiresAt');
             AUTH_STATE.oauthToken = null;
             AUTH_STATE.expiresAt = 0;
             AUTH_STATE.user = null;

@@ -176,13 +176,20 @@ let fileMeta = null;
 let cryptoKey = null;
 let accessToken = null;
 let swReady = false;
+let swWorker = null;
 
 // Register Service Worker for streaming large file downloads
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/share-sw.js')
+  navigator.serviceWorker.getRegistrations().then(function(regs) {
+    regs.forEach(function(r) {
+      if (new URL(r.scope).pathname === '/') r.unregister();
+    });
+  }).catch(function() {});
+  navigator.serviceWorker.register('/share-sw.js', { scope: '/sw-download/' })
     .then(function(reg) {
       // Wait for the SW to be active
       var sw = reg.active || reg.installing || reg.waiting;
+      swWorker = sw;
       if (sw && sw.state === 'activated') {
         swReady = true;
       } else if (sw) {
@@ -423,7 +430,7 @@ function startStreamingDownload() {
       window.location.href = '/sw-download/' + shareId;
     }
   };
-  navigator.serviceWorker.controller.postMessage({
+  swWorker.postMessage({
     type: 'prepare-download',
     shareId: shareId,
     dekBase64url: dekFragment,
@@ -438,7 +445,7 @@ async function startDownload() {
   var status = document.getElementById('status');
 
   // Use Service Worker streaming for files > 50 MB if SW is active
-  if (swReady && navigator.serviceWorker.controller && fileMeta.file_size > 50 * 1024 * 1024) {
+  if (swReady && swWorker && fileMeta.file_size > 50 * 1024 * 1024) {
     btn.disabled = true;
     startStreamingDownload();
     return;

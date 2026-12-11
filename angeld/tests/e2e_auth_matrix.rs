@@ -336,6 +336,24 @@ const AUTH_MATRIX: &[(&str, &str, &str, Expect)] = &[
         Expect::Public,
     ),
     ("GET", "/qrcode.min.js", "/qrcode.min.js", Expect::Public),
+    (
+        "GET",
+        "/vendor/tailwind.js",
+        "/vendor/tailwind.js",
+        Expect::Public,
+    ),
+    (
+        "GET",
+        "/vendor/jdenticon.min.js",
+        "/vendor/jdenticon.min.js",
+        Expect::Public,
+    ),
+    (
+        "GET",
+        "/vendor/fonts/{file}",
+        "/vendor/fonts/inter-latin.woff2",
+        Expect::Public,
+    ),
     ("GET", "/share-sw.js", "/share-sw.js", Expect::Public),
     ("GET", "/share/{share_id}", "/share/abc123", Expect::Public),
     (

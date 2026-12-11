@@ -306,6 +306,9 @@ impl ApiServer {
                 "/material-symbols-outlined.ttf",
                 get(get_material_symbols_font),
             )
+            .route("/vendor/tailwind.js", get(get_tailwind_js))
+            .route("/vendor/jdenticon.min.js", get(get_jdenticon_js))
+            .route("/vendor/fonts/{file}", get(get_inter_font))
             .merge(onboarding::routes())
             .merge(diagnostics::routes())
             .merge(maintenance::routes())
@@ -360,12 +363,18 @@ impl fmt::Display for ApiServerError {
 
 impl std::error::Error for ApiServerError {}
 
+const DASHBOARD_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'";
+
 async fn get_index() -> impl IntoResponse {
     (
         [
             (header::CACHE_CONTROL, "no-store"),
             (HeaderName::from_static("x-frame-options"), "DENY"),
             (HeaderName::from_static("referrer-policy"), "no-referrer"),
+            (
+                HeaderName::from_static("content-security-policy"),
+                DASHBOARD_CSP,
+            ),
         ],
         Html(include_str!("../../static/index.html")),
     )
@@ -379,7 +388,7 @@ async fn get_wizard() -> impl IntoResponse {
             (HeaderName::from_static("referrer-policy"), "no-referrer"),
             (
                 HeaderName::from_static("content-security-policy"),
-                "default-src 'self'; script-src 'self' https://cdn.tailwindcss.com 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+                DASHBOARD_CSP,
             ),
         ],
         Html(include_str!("../../static/wizard.html")),
@@ -407,6 +416,50 @@ async fn get_qrcode_js() -> impl IntoResponse {
         )],
         include_str!("../../static/qrcode.min.js"),
     )
+}
+
+async fn get_tailwind_js() -> impl IntoResponse {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        include_str!("../../static/vendor/tailwind-3.4.17.js"),
+    )
+}
+
+async fn get_jdenticon_js() -> impl IntoResponse {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        include_str!("../../static/vendor/jdenticon-3.2.0.min.js"),
+    )
+}
+
+async fn get_inter_font(
+    axum::extract::Path(file): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let bytes: &'static [u8] = match file.as_str() {
+        "inter-latin.woff2" => include_bytes!("../../static/vendor/inter-latin.woff2"),
+        "inter-latin-ext.woff2" => include_bytes!("../../static/vendor/inter-latin-ext.woff2"),
+        _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 async fn get_material_symbols_font() -> impl IntoResponse {
@@ -478,5 +531,69 @@ fn is_allowed_origin(origin: &[u8]) -> bool {
             o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
         }
         std::net::IpAddr::V6(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn csp_of(response: axum::response::Response) -> String {
+        response
+            .headers()
+            .get("content-security-policy")
+            .expect("CSP header")
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn dashboard_pages_load_nothing_from_external_origins() {
+        for (name, page) in [
+            ("index.html", include_str!("../../static/index.html")),
+            ("wizard.html", include_str!("../../static/wizard.html")),
+        ] {
+            for attr in ["src=\"http", "href=\"http", "url(http"] {
+                assert!(!page.contains(attr), "{name} odwoluje sie do {attr}...");
+            }
+            assert!(
+                !page.contains("localStorage.setItem('omnidrive.oauthToken'"),
+                "{name} utrwala token OAuth w localStorage"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_csp_allows_only_self() {
+        for csp in [
+            csp_of(get_index().await.into_response()),
+            csp_of(get_wizard().await.into_response()),
+        ] {
+            assert!(csp.contains("default-src 'self'"), "{csp}");
+            assert!(
+                !csp.contains("http"),
+                "CSP wpuszcza zewnetrzny origin: {csp}"
+            );
+            assert!(!csp.contains("unsafe-eval"), "{csp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn vendored_assets_are_served_from_the_binary() {
+        let tailwind = get_tailwind_js().await.into_response();
+        assert_eq!(tailwind.status(), axum::http::StatusCode::OK);
+        let jdenticon = get_jdenticon_js().await.into_response();
+        assert_eq!(jdenticon.status(), axum::http::StatusCode::OK);
+        for subset in ["latin", "latin-ext"] {
+            let font = get_inter_font(axum::extract::Path(format!("inter-{subset}.woff2")))
+                .await
+                .into_response();
+            assert_eq!(font.status(), axum::http::StatusCode::OK, "{subset}");
+        }
+        let missing = get_inter_font(axum::extract::Path("x.woff2".to_string()))
+            .await
+            .into_response();
+        assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
     }
 }
