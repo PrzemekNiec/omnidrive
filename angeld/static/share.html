@@ -272,6 +272,11 @@ async function init() {
     return;
   }
 
+  if (!window.isSecureContext) {
+    showError('Ten link otwiera sie tylko na komputerze, na ktorym dziala OmniDrive. Na adresie http w sieci lokalnej przegladarka wylacza szyfrowanie, wiec nie moze odszyfrowac pliku.');
+    return;
+  }
+
   if (!window.crypto || !window.crypto.subtle) {
     showError('Przegladarka nie wspiera WebCrypto. Uzyj nowoczesnej przegladarki.');
     return;

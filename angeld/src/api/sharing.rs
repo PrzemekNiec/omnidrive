@@ -576,13 +576,14 @@ async fn get_share_chunk(
 
 /// Determine the base URL for generated share links.
 ///
+/// A link opens only in a secure context (HTTPS or loopback): `share.html`
+/// needs WebCrypto, which browsers disable on plain `http://` LAN addresses (Z9-23).
+///
 /// Priority:
-/// 1. `OMNIDRIVE_SHARE_HOST` env var — allows explicit override, e.g.
-///    `OMNIDRIVE_SHARE_HOST=http://192.168.1.10:8787` for LAN sharing.
-///    If the value already contains `://` it is used as-is; otherwise
-///    `http://` is prepended.
-/// 2. `Host` header of the incoming request — works naturally for both
-///    loopback (`127.0.0.1:8787`) and LAN (`192.168.x.x:8787`) clients.
+/// 1. `OMNIDRIVE_SHARE_HOST` env var — explicit override, e.g. an HTTPS
+///    reverse proxy. If the value already contains `://` it is used as-is;
+///    otherwise `http://` is prepended.
+/// 2. `Host` header of the incoming request.
 /// 3. Fallback: `http://127.0.0.1:8787`.
 fn share_base_url(headers: &HeaderMap) -> String {
     if let Ok(override_host) = env::var("OMNIDRIVE_SHARE_HOST") {

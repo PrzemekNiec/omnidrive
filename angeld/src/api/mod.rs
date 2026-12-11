@@ -431,8 +431,9 @@ pub(super) fn unix_timestamp_millis() -> i64 {
 /// Loopback + private-LAN origins only. Public domains (skarbiec.app, github.io)
 /// must NEVER be allowlisted — daemon stays deaf to the external internet.
 /// Rationale:
-/// - Tryb A (LAN Share): decryptor served from this same daemon → same-origin, no CORS needed
-/// - Tryb B (Public Share): decryptor on GH Pages reads directly from B2/R2, daemon not involved
+/// - Tryb A (LAN Share) withdrawn (Z9-23, D3): plain `http://` on a LAN IP is not a secure
+///   context, so the same-origin decryptor works only on loopback
+/// - Tryb B (Public Share) is not built: `dist/share-site` still reads from the daemon (Z9-32)
 /// - Adding public origins = attack surface (XSS on GH Pages → fetch to LAN daemon with stolen session)
 fn share_cors_layer() -> CorsLayer {
     CorsLayer::new()

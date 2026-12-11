@@ -251,15 +251,23 @@ Jesli migracja failuje w polowie:
 ### 6.1 Share Link = DEK w URL Fragment
 
 ```
-# Tryb A (LAN): dekryptor serwowany przez daemona, same-origin
-http://{lan_ip}:8787/share/{share_id}#{base64url(DEK)}@{daemon_host:port}
+# Dziś: dekryptor serwowany przez daemona, same-origin — działa tylko na loopbacku
+http://127.0.0.1:8787/share/{share_id}#{base64url(share_key)}
 
-# Tryb B (Public, post-v0.3.0): statyczny dekryptor na GitHub Pages
-https://skarbiec.app/s/{share_id}#{base64url(DEK)}@{b2_base_url}
+# Tryb A (LAN) — WYCOFANY (Z9-23, decyzja D3 2026-12-11)
+http://{lan_ip}:8787/share/{share_id}#...
+
+# Tryb B (Public) — NIE ZBUDOWANY (Z9-32): statyczny dekryptor na GitHub Pages
+https://skarbiec.app/s/{share_id}#{base64url(share_key)}@{b2_base_url}
 ```
 
-> `skarbiec.app` = statyczny host (GitHub Pages). Daemon **nie** uczestniczy
-> w downloadzie w Trybie B — przeglądarka pobiera chunki bezpośrednio z B2/R2.
+> Tryb A nie może działać: `crypto.subtle` i Service Worker istnieją tylko w bezpiecznym
+> kontekście (HTTPS albo loopback), a `http://` na adresie IP w LAN nim nie jest.
+>
+> `skarbiec.app` = statyczny host (GitHub Pages). W docelowym Trybie B daemon **nie**
+> uczestniczy w downloadzie — przeglądarka pobiera chunki bezpośrednio z B2/R2. Obecny
+> `dist/share-site` tego nie robi: czyta z daemona po `http`, czego przeglądarka ze strony
+> HTTPS nie wpuści (mixed content), a daemon i tak nie generuje linków w tym formacie.
 
 - Serwer **nigdy nie widzi DEK** (fragment URI nie jest wysylany do serwera)
 - Serwer serwuje zaszyfrowane chunki
