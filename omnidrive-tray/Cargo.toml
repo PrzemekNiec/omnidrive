@@ -19,4 +19,4 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["shellapi"] }
+winapi = { version = "0.3", features = ["shellapi", "handleapi", "processthreadsapi", "synchapi", "winbase", "winnt"] }

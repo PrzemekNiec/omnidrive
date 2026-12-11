@@ -546,6 +546,12 @@ const AUTH_MATRIX: &[(&str, &str, &str, Expect)] = &[
     ),
     (
         "POST",
+        "/api/settings/stop-daemon",
+        "/api/settings/stop-daemon",
+        Expect::Session,
+    ),
+    (
+        "POST",
         "/api/settings/windows-hello",
         "/api/settings/windows-hello",
         Expect::Role,
@@ -771,7 +777,7 @@ async fn session_gate_rejects_non_member_but_allows_owner_and_logout()
 
     h.session_token = owner_token;
     let resp = h
-        .request_with_token("POST", "/api/settings/restart-daemon", None)
+        .request_with_token("POST", "/api/settings/stop-daemon", None)
         .await?;
     assert_ne!(
         resp.status, 403,

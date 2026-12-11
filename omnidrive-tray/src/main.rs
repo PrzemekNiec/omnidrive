@@ -263,6 +263,31 @@ mod tests {
     fn count_active_ingest_jobs_handles_missing_or_malformed_payload() {
         assert_eq!(count_active_ingest_jobs(&serde_json::json!({})), 0);
     }
+
+    fn spawn_ping(count: &str) -> std::process::Child {
+        std::process::Command::new("ping")
+            .args(["-n", count, "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn ping")
+    }
+
+    #[test]
+    fn wait_for_exit_sees_a_finished_process() {
+        let mut child = spawn_ping("1");
+        let pid = child.id();
+        assert!(wait_for_exit(pid, Duration::from_secs(10)));
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn wait_for_exit_times_out_on_a_running_process() {
+        let mut child = spawn_ping("30");
+        let still_running = !wait_for_exit(child.id(), Duration::from_millis(300));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(still_running);
+    }
 }
 
 // ── Shell actions ──────────────────────────────────────────────────────────
@@ -292,24 +317,93 @@ fn angeld_exe_path() -> PathBuf {
     p
 }
 
-/// Kill angeld.exe via taskkill. Returns true if process was found and killed.
-fn kill_daemon() -> bool {
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+
+enum Control {
+    Accepted(serde_json::Value),
+    Refused(String),
+    Unreachable,
+}
+
+fn post_daemon_control(path: &str) -> Control {
+    let token = read_tray_session_token();
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => return Control::Refused(format!("tokio runtime: {e}")),
+    };
+    rt.block_on(async {
+        let mut request = reqwest::Client::new()
+            .post(format!("{DAEMON_BASE}{path}"))
+            .timeout(Duration::from_secs(10));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        match request.send().await {
+            Err(_) => Control::Unreachable,
+            Ok(resp) if resp.status().is_success() => {
+                Control::Accepted(resp.json().await.unwrap_or_default())
+            }
+            Ok(resp) => Control::Refused(format!("HTTP {}", resp.status())),
+        }
+    })
+}
+
+fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    use winapi::um::handleapi::CloseHandle;
+    use winapi::um::processthreadsapi::OpenProcess;
+    use winapi::um::synchapi::WaitForSingleObject;
+    use winapi::um::winbase::WAIT_OBJECT_0;
+    use winapi::um::winnt::SYNCHRONIZE;
+
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return true;
+        }
+        let result = WaitForSingleObject(handle, timeout.as_millis() as u32);
+        CloseHandle(handle);
+        result == WAIT_OBJECT_0
+    }
+}
+
+fn kill_pid(pid: u32) -> bool {
     match std::process::Command::new("taskkill")
-        .args(["/F", "/IM", "angeld.exe"])
+        .args(["/F", "/PID", &pid.to_string()])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output()
     {
-        Ok(out) => {
-            let success = out.status.success();
-            if success {
-                info!("angeld.exe killed");
-            } else {
-                warn!("taskkill angeld.exe: not running or access denied");
-            }
-            success
-        }
+        Ok(out) => out.status.success(),
         Err(e) => {
             error!("taskkill failed: {e}");
+            false
+        }
+    }
+}
+
+fn stop_daemon() -> bool {
+    match post_daemon_control("/api/settings/stop-daemon") {
+        Control::Accepted(body) => {
+            let Some(pid) = body["pid"].as_u64().map(|pid| pid as u32) else {
+                warn!("daemon accepted stop without reporting its pid");
+                return false;
+            };
+            if wait_for_exit(pid, STOP_TIMEOUT) {
+                info!("angeld (pid {pid}) stopped");
+                true
+            } else {
+                warn!("angeld (pid {pid}) did not exit within {STOP_TIMEOUT:?}, forcing");
+                kill_pid(pid)
+            }
+        }
+        Control::Unreachable => {
+            info!("angeld is not running");
+            true
+        }
+        Control::Refused(reason) => {
+            error!("angeld refused to stop: {reason}");
             false
         }
     }
@@ -332,11 +426,14 @@ fn start_daemon() {
 }
 
 fn restart_daemon() {
-    info!("restarting daemon...");
-    kill_daemon();
-    // Small delay to let the port free up
-    std::thread::sleep(Duration::from_millis(500));
-    start_daemon();
+    match post_daemon_control("/api/settings/restart-daemon") {
+        Control::Accepted(_) => info!("angeld restart requested"),
+        Control::Unreachable => {
+            info!("angeld is not running, starting it");
+            start_daemon();
+        }
+        Control::Refused(reason) => error!("angeld refused to restart: {reason}"),
+    }
 }
 
 // ── Custom user event ──────────────────────────────────────────────────────
@@ -355,6 +452,10 @@ fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+
+    if std::env::args().any(|arg| arg == "--stop-daemon") {
+        std::process::exit(if stop_daemon() { 0 } else { 1 });
+    }
 
     info!("OmniDrive Tray Companion starting");
 
@@ -437,9 +538,9 @@ fn main() {
             } else if event.id == dashboard_id {
                 open_dashboard();
             } else if event.id == restart_id {
-                restart_daemon();
+                std::thread::spawn(restart_daemon);
             } else if event.id == stop_id {
-                kill_daemon();
+                std::thread::spawn(stop_daemon);
             } else if event.id == exit_id {
                 info!("user requested tray exit");
                 *control_flow = ControlFlow::Exit;

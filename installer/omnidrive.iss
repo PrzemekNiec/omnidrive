@@ -81,6 +81,7 @@ Filename: "{sys}\wscript.exe"; Parameters: "//B ""{app}\{#AutostartLauncherName}
 ; Clean stale files from previous versions if needed
 
 [UninstallRun]
+Filename: "{app}\{#TrayExeName}"; Parameters: "--stop-daemon"; Flags: runhidden waituntilterminated; RunOnceId: "StopDaemon"
 Filename: "taskkill"; Parameters: "/F /IM {#TrayExeName}"; Flags: runhidden waituntilterminated; RunOnceId: "KillTray"
 Filename: "taskkill"; Parameters: "/F /IM {#AppExeName}"; Flags: runhidden waituntilterminated; RunOnceId: "KillDaemon"
 

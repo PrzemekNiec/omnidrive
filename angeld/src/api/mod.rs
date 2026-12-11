@@ -15,6 +15,8 @@ mod sharing;
 mod stats;
 mod vault;
 
+pub use settings::restart_requested;
+
 use crate::diagnostics::{DaemonDiagnostics, WorkerKind, WorkerStatus};
 use crate::downloader::Downloader;
 use crate::vault::VaultKeyStore;

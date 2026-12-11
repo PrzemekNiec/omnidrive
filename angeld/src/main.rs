@@ -39,8 +39,47 @@ use tokio::sync::watch;
 use tokio::time::{Duration, sleep};
 use tracing::{error, info, warn};
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(run_main());
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    if angeld::api::restart_requested() {
+        respawn_self();
+    }
+}
+
+fn respawn_self() {
+    let exe = match env::current_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            error!("[DAEMON] restart failed: cannot resolve own executable: {err}");
+            return;
+        }
+    };
+    let mut command = std::process::Command::new(&exe);
+    command
+        .args(env::args_os().skip(1))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    match command.spawn() {
+        Ok(child) => info!("[DAEMON] restarted as pid {}", child.id()),
+        Err(err) => error!("[DAEMON] restart failed for {}: {err}", exe.display()),
+    }
+    angeld::logging::flush_logs_best_effort();
+}
+
+async fn run_main() {
     let _ = dotenvy::dotenv();
     let runtime_paths = RuntimePaths::detect();
     runtime_paths.export_env_defaults();

@@ -8,6 +8,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::info;
 
 use super::ApiState;
@@ -40,6 +41,7 @@ pub fn routes() -> Router<ApiState> {
         .route("/api/settings/paths", get(get_paths))
         .route("/api/settings/autostart", post(post_autostart))
         .route("/api/settings/restart-daemon", post(post_restart_daemon))
+        .route("/api/settings/stop-daemon", post(post_stop_daemon))
         .route(
             "/api/settings/windows-hello",
             post(post_windows_hello_setting),
@@ -70,14 +72,31 @@ async fn post_autostart(
     Ok(Json(AutostartResponse { status: "ok" }))
 }
 
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(Ordering::SeqCst)
+}
+
 async fn post_restart_daemon(
     State(state): State<ApiState>,
     _: SessionCaller,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Signal the API server's graceful-shutdown future; main.rs select! then
-    // runs the normal cleanup path (SyncRoot, virtual drive, pool close).
+    info!("[DAEMON] restart requested over API");
+    RESTART_REQUESTED.store(true, Ordering::SeqCst);
     let _ = state.daemon_shutdown_tx.send(true);
     Ok(Json(serde_json::json!({ "status": "restarting" })))
+}
+
+async fn post_stop_daemon(
+    State(state): State<ApiState>,
+    _: SessionCaller,
+) -> Result<impl IntoResponse, ApiError> {
+    info!("[DAEMON] stop requested over API");
+    let _ = state.daemon_shutdown_tx.send(true);
+    Ok(Json(
+        serde_json::json!({ "status": "stopping", "pid": std::process::id() }),
+    ))
 }
 
 async fn post_windows_hello_setting(

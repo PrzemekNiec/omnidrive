@@ -3407,11 +3407,18 @@
           restartBtn.disabled = true;
           restartText.textContent = 'Restartowanie…';
           if (restartIcon) restartIcon.classList.add('animate-spin');
+          const restartHdr = { Accept: 'application/json' };
+          if (VAULT_STATE.sessionToken) restartHdr['Authorization'] = `Bearer ${VAULT_STATE.sessionToken}`;
+          let refused = false;
           try {
-            const r = await fetch('/api/settings/restart-daemon', { method: 'POST' });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          } catch (_) {
-            // Expected: daemon closes connection mid-response; this is normal
+            const r = await fetch('/api/settings/restart-daemon', { method: 'POST', headers: restartHdr });
+            refused = !r.ok;
+          } catch (_) {}
+          if (refused) {
+            restartText.textContent = 'Brak uprawnień do restartu';
+            if (restartIcon) restartIcon.classList.remove('animate-spin');
+            restartBtn.disabled = false;
+            return;
           }
           // Poll until daemon is back (max ~30s)
           const start = Date.now();
