@@ -444,6 +444,7 @@ fn share_cors_layer() -> CorsLayer {
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-share-token"),
         ])
+        .expose_headers([header::HeaderName::from_static("x-share-token")])
 }
 
 /// Extract the bare hostname from an `http://host` or `http://host:port` origin.

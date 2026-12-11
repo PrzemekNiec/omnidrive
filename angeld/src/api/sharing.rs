@@ -1,8 +1,8 @@
 use crate::acl::{self, Role};
 use crate::db;
 
-use axum::extract::{ConnectInfo, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -50,11 +50,6 @@ struct VerifyPasswordResponse {
     expires_in_seconds: i64,
 }
 
-#[derive(Deserialize)]
-struct ShareTokenQuery {
-    token: Option<String>,
-}
-
 #[derive(Serialize)]
 struct ShareMetaResponse {
     file_name: String,
@@ -77,6 +72,8 @@ struct ShareChunkMeta {
 
 /// Token TTL for password-verified share access (10 minutes).
 const SHARE_TOKEN_TTL_SECONDS: i64 = 600;
+const DOWNLOAD_SESSION_TTL_SECONDS: i64 = 3600;
+const SHARE_TOKEN_HEADER: &str = "x-share-token";
 
 // ── Routes ──────────────────────────────────────────────────────────────
 
@@ -421,10 +418,17 @@ async fn check_share_password_access(
     }
 }
 
+fn share_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(SHARE_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
 async fn get_share_meta(
     State(state): State<ApiState>,
     Path(share_id): Path<String>,
-    Query(query): Query<ShareTokenQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<ShareMetaResponse>, ApiError> {
     let link = db::get_shared_link(&state.pool, &share_id)
         .await?
@@ -448,7 +452,7 @@ async fn get_share_meta(
         });
     }
 
-    check_share_password_access(&state.pool, &link, &query.token).await?;
+    check_share_password_access(&state.pool, &link, &share_token(&headers)).await?;
 
     let chunks = db::get_chunk_locations_for_revision(&state.pool, link.revision_id).await?;
 
@@ -480,7 +484,7 @@ async fn get_share_meta(
 async fn get_share_chunk(
     State(state): State<ApiState>,
     Path((share_id, chunk_index)): Path<(String, i64)>,
-    Query(query): Query<ShareTokenQuery>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let link = db::get_shared_link(&state.pool, &share_id)
         .await?
@@ -489,13 +493,31 @@ async fn get_share_chunk(
             id: share_id.clone(),
         })?;
 
-    if !db::is_shared_link_valid(&link) {
-        return Err(ApiError::Gone {
-            message: "share is invalid".to_string(),
-        });
+    let starts_session = chunk_index == 0;
+    let token = share_token(&headers);
+    if starts_session {
+        if !db::is_shared_link_valid(&link) {
+            return Err(ApiError::Gone {
+                message: "share is invalid".to_string(),
+            });
+        }
+        check_share_password_access(&state.pool, &link, &token).await?;
+    } else {
+        if !db::is_shared_link_open(&link) {
+            return Err(ApiError::Gone {
+                message: "share is invalid".to_string(),
+            });
+        }
+        let in_session = match &token {
+            Some(t) => db::validate_share_password_token(&state.pool, t, &share_id).await?,
+            None => false,
+        };
+        if !in_session {
+            return Err(ApiError::Unauthorized {
+                message: "download session required".to_string(),
+            });
+        }
     }
-
-    check_share_password_access(&state.pool, &link, &query.token).await?;
 
     let downloader = state
         .downloader
@@ -524,17 +546,32 @@ async fn get_share_chunk(
             }
         })?;
 
-    // If this is the last chunk, increment download count
-    let is_last_chunk = chunk_index == (chunks.len() as i64 - 1);
-    if is_last_chunk {
-        let _ = db::increment_shared_link_download_count(&state.pool, &share_id).await;
+    let mut response_headers = HeaderMap::new();
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if starts_session {
+        if !db::claim_shared_link_download(&state.pool, &share_id).await? {
+            return Err(ApiError::Gone {
+                message: "share is invalid: download_limit_reached".to_string(),
+            });
+        }
+        let session = crate::sharing::generate_share_token();
+        db::create_share_password_token(
+            &state.pool,
+            &session,
+            &share_id,
+            DOWNLOAD_SESSION_TTL_SECONDS,
+        )
+        .await?;
+        let value = HeaderValue::from_str(&session).map_err(|_| ApiError::Internal {
+            message: "invalid download session token".to_string(),
+        })?;
+        response_headers.insert(SHARE_TOKEN_HEADER, value);
     }
 
-    Ok((
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        encrypted.to_bytes(),
-    ))
+    Ok((StatusCode::OK, response_headers, encrypted.to_bytes()))
 }
 
 /// Determine the base URL for generated share links.
@@ -568,4 +605,130 @@ fn share_base_url(headers: &HeaderMap) -> String {
     }
 
     "http://127.0.0.1:8787".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    async fn state_without_downloader() -> ApiState {
+        let (daemon_shutdown_tx, _) = tokio::sync::watch::channel(false);
+        ApiState {
+            pool: db::init_db("sqlite::memory:").await.unwrap(),
+            vault_keys: crate::vault::VaultKeyStore::new(),
+            diagnostics: Arc::new(crate::diagnostics::DaemonDiagnostics::new()),
+            downloader: None,
+            runtime_reload_tx: None,
+            daemon_shutdown_tx: Arc::new(daemon_shutdown_tx),
+            recovery_limiter: Arc::new(super::super::RecoveryRateLimiter::with_policy(3, 30, 300)),
+            join_limiter: Arc::new(super::super::JoinRateLimiter::new()),
+            unlock_limiter: Arc::new(super::super::RecoveryRateLimiter::with_policy(5, 0, 300)),
+            share_limiter: Arc::new(super::super::RecoveryRateLimiter::with_policy(5, 30, 300)),
+        }
+    }
+
+    fn with_token(token: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(SHARE_TOKEN_HEADER, HeaderValue::from_str(token).unwrap());
+        headers
+    }
+
+    async fn chunk(state: &ApiState, share_id: &str, index: i64, headers: HeaderMap) -> ApiError {
+        match get_share_chunk(
+            State(state.clone()),
+            Path((share_id.to_string(), index)),
+            headers,
+        )
+        .await
+        {
+            Ok(_) => panic!("chunk {index} unexpectedly succeeded"),
+            Err(err) => err,
+        }
+    }
+
+    #[tokio::test]
+    async fn later_chunks_require_a_download_session() {
+        let state = state_without_downloader().await;
+        db::create_shared_link(&state.pool, "s1", 1, 10, "a.bin", 10, None, Some(1), None)
+            .await
+            .unwrap();
+
+        let err = chunk(&state, "s1", 1, HeaderMap::new()).await;
+        assert!(matches!(err, ApiError::Unauthorized { .. }), "bez sesji");
+
+        let err = chunk(&state, "s1", 1, with_token("forged")).await;
+        assert!(
+            matches!(err, ApiError::Unauthorized { .. }),
+            "falszywa sesja"
+        );
+
+        db::create_share_password_token(&state.pool, "sess", "s1", 60)
+            .await
+            .unwrap();
+        db::claim_shared_link_download(&state.pool, "s1")
+            .await
+            .unwrap();
+        let err = chunk(&state, "s1", 1, with_token("sess")).await;
+        assert!(
+            matches!(err, ApiError::ServiceUnavailable { .. }),
+            "sesja przechodzi bramke mimo wyczerpanego limitu: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_chunk_does_not_spend_the_limit_when_nothing_is_served() {
+        let state = state_without_downloader().await;
+        db::create_shared_link(&state.pool, "s2", 1, 10, "a.bin", 10, None, Some(1), None)
+            .await
+            .unwrap();
+
+        let err = chunk(&state, "s2", 0, HeaderMap::new()).await;
+        assert!(
+            matches!(err, ApiError::ServiceUnavailable { .. }),
+            "{err:?}"
+        );
+        let link = db::get_shared_link(&state.pool, "s2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.download_count, 0);
+    }
+
+    #[tokio::test]
+    async fn meta_reads_the_password_token_from_the_header() {
+        let state = state_without_downloader().await;
+        db::create_shared_link(
+            &state.pool,
+            "s3",
+            1,
+            10,
+            "a.bin",
+            10,
+            None,
+            None,
+            Some("x$y"),
+        )
+        .await
+        .unwrap();
+        db::create_share_password_token(&state.pool, "pw", "s3", 60)
+            .await
+            .unwrap();
+
+        let denied = get_share_meta(
+            State(state.clone()),
+            Path("s3".to_string()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert!(matches!(denied, Err(ApiError::Unauthorized { .. })));
+
+        let allowed = get_share_meta(
+            State(state.clone()),
+            Path("s3".to_string()),
+            with_token("pw"),
+        )
+        .await;
+        assert!(allowed.is_ok());
+    }
 }

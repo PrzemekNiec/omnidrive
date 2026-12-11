@@ -29,6 +29,20 @@ pub struct SharePasswordToken {
 }
 
 pub fn is_shared_link_valid(link: &SharedLinkRecord) -> bool {
+    if !is_shared_link_open(link) {
+        return false;
+    }
+    if let Some(max) = link.max_downloads
+        && link.download_count >= max
+    {
+        return false;
+    }
+    true
+}
+
+/// Revocation and expiry only: a download session already counted against
+/// `max_downloads` must still be able to fetch the rest of its chunks.
+pub fn is_shared_link_open(link: &SharedLinkRecord) -> bool {
     if link.revoked != 0 {
         return false;
     }
@@ -40,11 +54,6 @@ pub fn is_shared_link_valid(link: &SharedLinkRecord) -> bool {
         if now > expires_at {
             return false;
         }
-    }
-    if let Some(max) = link.max_downloads
-        && link.download_count >= max
-    {
-        return false;
     }
     true
 }
@@ -128,15 +137,25 @@ pub async fn revoke_shared_link(pool: &SqlitePool, share_id: &str) -> Result<boo
     Ok(result.rows_affected() > 0)
 }
 
-pub async fn increment_shared_link_download_count(
+pub async fn claim_shared_link_download(
     pool: &SqlitePool,
     share_id: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE shared_links SET download_count = download_count + 1 WHERE share_id = ?")
-        .bind(share_id)
-        .execute(pool)
-        .await?;
-    Ok(())
+) -> Result<bool, sqlx::Error> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let result = sqlx::query(
+        "UPDATE shared_links SET download_count = download_count + 1 \
+         WHERE share_id = ? AND revoked = 0 \
+         AND (max_downloads IS NULL OR download_count < max_downloads) \
+         AND (expires_at IS NULL OR expires_at >= ?)",
+    )
+    .bind(share_id)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn delete_shared_link(pool: &SqlitePool, share_id: &str) -> Result<bool, sqlx::Error> {
@@ -287,10 +306,8 @@ mod tests {
         let empty = list_shared_links_for_inode(&pool, 999).await.unwrap();
         assert!(empty.is_empty());
 
-        // Increment download count
-        increment_shared_link_download_count(&pool, "abc123")
-            .await
-            .unwrap();
+        // Claim one download
+        assert!(claim_shared_link_download(&pool, "abc123").await.unwrap());
         let link = get_shared_link(&pool, "abc123").await.unwrap().unwrap();
         assert_eq!(link.download_count, 1);
 
@@ -426,6 +443,39 @@ mod tests {
 
         let link = get_shared_link(&pool, "pw1").await.unwrap().unwrap();
         assert_eq!(link.password_hash.as_deref(), Some("salt$hash"));
+    }
+
+    #[tokio::test]
+    async fn claim_download_stops_at_the_limit() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        create_shared_link(&pool, "lim1", 1, 10, "a.bin", 10, None, Some(1), None)
+            .await
+            .unwrap();
+
+        assert!(claim_shared_link_download(&pool, "lim1").await.unwrap());
+        assert!(!claim_shared_link_download(&pool, "lim1").await.unwrap());
+        let link = get_shared_link(&pool, "lim1").await.unwrap().unwrap();
+        assert_eq!(link.download_count, 1);
+        assert!(
+            is_shared_link_open(&link),
+            "limit nie zamyka trwajacej sesji"
+        );
+    }
+
+    #[tokio::test]
+    async fn claim_download_without_limit_and_after_revoke() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        create_shared_link(&pool, "free1", 1, 10, "a.bin", 10, None, None, None)
+            .await
+            .unwrap();
+
+        assert!(claim_shared_link_download(&pool, "free1").await.unwrap());
+        assert!(claim_shared_link_download(&pool, "free1").await.unwrap());
+        revoke_shared_link(&pool, "free1").await.unwrap();
+        assert!(!claim_shared_link_download(&pool, "free1").await.unwrap());
+        let link = get_shared_link(&pool, "free1").await.unwrap().unwrap();
+        assert_eq!(link.download_count, 2);
+        assert!(!is_shared_link_open(&link));
     }
 
     #[tokio::test]

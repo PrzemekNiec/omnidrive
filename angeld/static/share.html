@@ -218,12 +218,12 @@ function showError(msg) {
   document.getElementById('errorMessage').textContent = msg;
 }
 
-function tokenParam() {
-  return accessToken ? '?token=' + encodeURIComponent(accessToken) : '';
+function tokenHeaders() {
+  return accessToken ? { 'x-share-token': accessToken } : {};
 }
 
 async function fetchMeta() {
-  const resp = await fetch('/api/share/' + shareId + '/meta' + tokenParam());
+  const resp = await fetch('/api/share/' + shareId + '/meta', { headers: tokenHeaders() });
   return resp;
 }
 
@@ -449,10 +449,12 @@ async function startDownload() {
 
   try {
     for (var i = 0; i < totalChunks; i++) {
-      var resp = await fetch('/api/share/' + shareId + '/chunks/' + fileMeta.chunks[i].index + tokenParam());
+      var resp = await fetch('/api/share/' + shareId + '/chunks/' + fileMeta.chunks[i].index, { headers: tokenHeaders() });
       if (!resp.ok) {
         throw new Error('Nie udalo sie pobrac fragmentu ' + (i + 1) + ' z ' + totalChunks);
       }
+      var session = resp.headers.get('x-share-token');
+      if (session) accessToken = session;
 
       var encryptedBuf = await resp.arrayBuffer();
       var encryptedArr = new Uint8Array(encryptedBuf);

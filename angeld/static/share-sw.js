@@ -84,8 +84,8 @@ async function handleStreamDownload(shareId, dekBase64url, token) {
     const shareKeyBytes = base64urlToBytes(dekBase64url);
     const cryptoKey = await deriveShareWrappingKey(shareKeyBytes);
 
-    const tokenParam = token ? '?token=' + encodeURIComponent(token) : '';
-    const metaResp = await fetch('/api/share/' + shareId + '/meta' + tokenParam);
+    const tokenHeaders = () => (token ? { 'x-share-token': token } : {});
+    const metaResp = await fetch('/api/share/' + shareId + '/meta', { headers: tokenHeaders() });
     if (!metaResp.ok) {
       return new Response('Blad pobierania metadanych pliku.', { status: metaResp.status });
     }
@@ -98,12 +98,15 @@ async function handleStreamDownload(shareId, dekBase64url, token) {
         try {
           for (let i = 0; i < totalChunks; i++) {
             const chunkResp = await fetch(
-              '/api/share/' + shareId + '/chunks/' + meta.chunks[i].index + tokenParam
+              '/api/share/' + shareId + '/chunks/' + meta.chunks[i].index,
+              { headers: tokenHeaders() }
             );
             if (!chunkResp.ok) {
               controller.error(new Error('Blad pobierania fragmentu ' + (i + 1)));
               return;
             }
+            const session = chunkResp.headers.get('x-share-token');
+            if (session) token = session;
 
             const encryptedBuf = await chunkResp.arrayBuffer();
             const encryptedArr = new Uint8Array(encryptedBuf);
