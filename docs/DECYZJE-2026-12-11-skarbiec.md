@@ -66,12 +66,21 @@ Interfejs: jedno małe okno natywne (rekomendacja: `eframe`), jeden plik `.exe`,
 | 3 | Otwieranie: spis z chmury, lokalna zaszyfrowana kopia, folder roboczy, `subst O:` | Plik z bloku 2 odczytany bajt w bajt na drugim komputerze |
 | 4 | Zamykanie: wykrywanie zmian, wysyłka w trakcie sesji, kasowanie folderu, znacznik „otwarty na" | Zmiana na Lenovo widoczna na komputerze Kasi |
 | 5 | Sprawdzanie szybkie i głębokie + naprawa z 2 części | Test: skasowana część u jednego dostawcy wraca |
-| 6 | Kosz (decyzja: ile dni) — ochrona przed przypadkowym skasowaniem | Skasowany plik do odzyskania |
+| 6 | Kosz 30 dni — ochrona przed przypadkowym skasowaniem | Skasowany plik do odzyskania przez 30 dni, potem usunięty u 3 dostawców |
 | 7 | Pendrive awaryjny: tylko odczyt, kody jednorazowe, klucze tylko do odczytu | Pobranie pliku na czystym komputerze bez śladu w rejestrze i `%LOCALAPPDATA%` |
 | 8 | Kartka ratunkowa + zmiana hasła i kluczy | Odtworzenie Skarbca na czystym komputerze wyłącznie z kartki |
 | 9 | Test na żywo Lenovo + komputer Kasi; usunięcie `angeld` z repo | Scenariusze z „Jak działa" przechodzą na prawdziwych maszynach |
 
-## Otwarte decyzje
+## Rozstrzygnięte
 
-- Kosz: ile dni trzymać skasowane pliki (rekomendacja: 30).
-- Wersje plików: czy trzymać poprzednie wersje (koszt miejsca) — rekomendacja: tylko kosz.
+- Kosz: skasowane pliki trzymane **30 dni**.
+- Wersje plików: **nie trzymamy** poprzednich wersji.
+
+## Bezpieczeństwo Lenovo — ponad wszystkim innym
+
+Lenovo to główny komputer produkcyjny. Żadnych utraconych ani zaszyfrowanych danych.
+- Testy i rozwój wyłącznie na katalogach tymczasowych i osobnych kubełkach testowych —
+  nigdy `%LOCALAPPDATA%\OmniDrive`, `OmniSync`, prawdziwe kubełki ani litera `O:`.
+- Program kasuje tylko to, co sam utworzył: folder roboczy oznaczony własnym znacznikiem,
+  sprawdzanym przed każdym kasowaniem; nigdy ścieżki podanej z zewnątrz.
+- Każda operacja na pliku poprzedzona logiem z pełną ścieżką; przy wątpliwości — stop i pytanie.
